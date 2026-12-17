@@ -50,3 +50,15 @@ Credentials are never returned.
 - `POST /dependencies/impact` body `{asset_ids:[...], max_depth:int(default 5), max_nodes:int}` -> `{levels:[{depth,asset_ids:[...]}], assets:[AssetOut-lite], truncated}` (transitive INCOMING dependents).
 
 ## Scans (`/api/scans`) – Phase 3/7, not part of this batch
+
+## Scans (`/api/scans`) – batch 2
+`ScanOut {id,instance_id,kind:"full|incremental|package",status:"queued|running|succeeded|partial|failed|cancelled|interrupted",complete:bool,target_package,started_at,ended_at,duration_s,packages_scanned,assets_discovered,assets_updated,assets_unchanged,assets_removed,dependencies_discovered,unresolved_references,extraction_errors,api_errors,progress:{phase,packages_total,packages_done,current_package}|null}`
+- `POST /scans {instance_id,kind,package?}` -> 202 ScanOut; 409 if a scan is queued/running for that instance; 404 unknown instance.
+- `GET /scans?instance_id=&limit=&offset=` -> Page[ScanOut] (newest first) · `GET /scans/{id}` · `POST /scans/{id}/cancel` (cooperative; 409 if finished) · `GET /scans/{id}/errors` -> Page[ScanErrorOut {id,package_name,asset_name,phase,category,message,created_at}]
+- Rules: only a scan with `complete=true` may set `removed_at`; failed/partial/cancelled scans never remove assets; unchanged checksum => skip refetch; at startup, scans left `running|queued` become `interrupted`.
+
+## Export / settings / backup – batch 2
+- `GET /export/{packages|assets|dependencies|unresolved|scans}.{csv|json}?instance_id=` (streaming, attachment headers; CSV must neutralise formula injection: prefix cells starting with `= + - @` with `'`)
+- `POST /export/graph?format=json|graphml` body = GraphRequest -> file
+- `GET/PUT /settings` -> `{scheduled_scan:{enabled,interval_minutes,kind}, data_dir, ...}` (only whitelisted keys)
+- `POST /backup` -> `{file,size,created_at}` · `GET /backups` -> list · `POST /backup/restore {file}` stages restore applied at next startup (filename only, path-traversal safe)

@@ -1,0 +1,9 @@
+{
+  "checksums": [
+    {
+      "qualified_name": "acme.adapters.jdbc:getCustomer",
+      "asset_type": "adapter_service",
+      "checksum": "a-gc-1"
+    }
+  ]
+}

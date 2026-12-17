@@ -135,6 +135,8 @@ def test_env_credential_fallback_and_no_keyring(client, monkeypatch):
 
 def test_connection_test_default_and_injected(client, store):
     iid = client.post("/api/instances", json=inst_body()).json()["id"]
+    if hasattr(client.app.state, "connection_tester"):
+        del client.app.state.connection_tester  # exercise the no-tester fallback
     r = client.post(f"/api/instances/{iid}/test").json()
     assert r["ok"] is False and "not available" in r["steps"][0]["detail"]
 

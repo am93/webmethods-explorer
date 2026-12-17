@@ -1,0 +1,87 @@
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { vi } from "vitest";
+import type { ScanOut } from "../../api/managementTypes";
+import { POLL_MS, scanPollInterval } from "../../hooks/useScans";
+import { selectionStore } from "../../stores/selectionStore";
+import { errResponse, instance, renderWithClient, stubFetch } from "../Instances/testUtils";
+import ScansPanel from "./ScansPanel";
+
+const base: ScanOut = {
+  id: "s1", instance_id: "i1", kind: "full", status: "running", complete: false, target_package: null, started_at: "2026-01-01T00:00:00Z",
+  ended_at: null, duration_s: null, packages_scanned: 1, assets_discovered: 5, assets_updated: 0, assets_unchanged: 0, assets_removed: 0,
+  dependencies_discovered: 0, unresolved_references: 0, extraction_errors: 0, api_errors: 0,
+  progress: { phase: "extracting", packages_total: 4, packages_done: 1, current_package: "Pkg" },
+};
+
+beforeEach(() => selectionStore.reset());
+afterEach(() => vi.unstubAllGlobals());
+
+test("poll interval only while queued/running", () => {
+  expect(scanPollInterval({ ...base, status: "running" })).toBe(POLL_MS);
+  expect(scanPollInterval({ ...base, status: "queued" })).toBe(POLL_MS);
+  for (const status of ["succeeded", "partial", "failed", "cancelled", "interrupted"] as const)
+    expect(scanPollInterval({ ...base, status })).toBe(false);
+  expect(scanPollInterval(undefined)).toBe(false);
+});
+
+test("starting a scan polls GET /scans/{id} until it finishes, then stops and refreshes inventory", async () => {
+  let started = false;
+  let polls = 0;
+  const calls = stubFetch((r) => {
+    if (r.path === "/api/instances") return [instance];
+    if (r.method === "POST" && r.path === "/api/scans") { started = true; return { ...base }; }
+    if (r.path.startsWith("/api/scans?")) return { items: started ? [{ ...base, status: polls > 0 ? "partial" : "running" }] : [], total: 0, limit: 25, offset: 0 };
+    if (r.path === "/api/scans/s1") {
+      polls++;
+      return polls < 2 ? { ...base } : { ...base, status: "partial", complete: false, progress: null, extraction_errors: 1 };
+    }
+    if (r.path.startsWith("/api/scans/s1/errors")) return { items: [], total: 0, limit: 20, offset: 0 };
+    return {};
+  });
+  const { client } = renderWithClient(<ScansPanel initialInstanceId="i1" onClose={() => {}} />);
+  const invalidate = vi.spyOn(client, "invalidateQueries");
+  await screen.findByRole("option", { name: "DEV" });
+  fireEvent.click(screen.getByRole("button", { name: /Start scan/ }));
+  expect(await screen.findByRole("progressbar")).toBeInTheDocument();
+  expect(calls.find((c) => c.method === "POST")?.body).toEqual({ instance_id: "i1", kind: "incremental" });
+
+  await waitFor(() => expect(screen.queryByRole("progressbar")).toBeNull(), { timeout: 5000 });
+  expect(screen.getAllByText("Partial").length).toBeGreaterThan(0);
+  expect(screen.getByText(/never removes assets/, { selector: "p.text-amber-300" })).toBeInTheDocument();
+  expect(invalidate.mock.calls.some(([f]) => (f as { queryKey?: unknown[] }).queryKey?.[0] === "inv")).toBe(true);
+
+  const settled = calls.filter((c) => c.path === "/api/scans/s1").length;
+  await new Promise((r) => setTimeout(r, POLL_MS * 1.5));
+  expect(calls.filter((c) => c.path === "/api/scans/s1").length).toBe(settled);
+}, 15000);
+
+test("409 shows an explanation and attaches to the running scan", async () => {
+  stubFetch((r) => {
+    if (r.path === "/api/instances") return [instance];
+    if (r.method === "POST") return errResponse(409, "already running");
+    if (r.path.startsWith("/api/scans?")) return { items: [], total: 0, limit: 25, offset: 0 };
+    return {};
+  });
+  renderWithClient(<ScansPanel initialInstanceId="i1" onClose={() => {}} />);
+  await screen.findByRole("option", { name: "DEV" });
+  fireEvent.click(screen.getByRole("button", { name: /Start scan/ }));
+  expect(await screen.findByText(/already queued or running/)).toBeInTheDocument();
+});
+
+test("package scan sends the chosen package", async () => {
+  const calls = stubFetch((r) => {
+    if (r.path === "/api/instances") return [instance];
+    if (r.path.includes("/packages")) return { items: [{ name: "PkgA" }, { name: "PkgB" }], total: 2, limit: 500, offset: 0 };
+    if (r.method === "POST") return { ...base, kind: "package", target_package: "PkgB" };
+    if (r.path.startsWith("/api/scans?")) return { items: [], total: 0, limit: 25, offset: 0 };
+    return { ...base };
+  });
+  renderWithClient(<ScansPanel initialInstanceId="i1" onClose={() => {}} />);
+  await screen.findByRole("option", { name: "DEV" });
+  fireEvent.click(screen.getByLabelText("Package"));
+  const sel = await screen.findByRole("combobox", { name: "Package" });
+  await screen.findByRole("option", { name: "PkgB" });
+  fireEvent.change(sel, { target: { value: "PkgB" } });
+  fireEvent.click(screen.getByRole("button", { name: /Start scan/ }));
+  await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ instance_id: "i1", kind: "package", package: "PkgB" }));
+});

@@ -1,0 +1,24 @@
+{
+  "checksums": [
+    {
+      "qualified_name": "acme.core.util:formatDate",
+      "asset_type": "flow",
+      "checksum": "c-fd-1"
+    },
+    {
+      "qualified_name": "acme.core.util:Helpers",
+      "asset_type": "java",
+      "checksum": "c-h-1"
+    },
+    {
+      "qualified_name": "acme.core.docs:Order",
+      "asset_type": "document",
+      "checksum": "c-o-1"
+    },
+    {
+      "qualified_name": "acme.core.docs:Customer",
+      "asset_type": "document",
+      "checksum": "c-c-1"
+    }
+  ]
+}

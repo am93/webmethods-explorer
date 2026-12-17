@@ -1,0 +1,22 @@
+{
+  "packages": [
+    {
+      "name": "AcmeCore",
+      "version": "1.0",
+      "enabled": true,
+      "description": "Shared utilities and document types"
+    },
+    {
+      "name": "AcmeOrders",
+      "version": "2.2",
+      "enabled": true,
+      "description": "Order handling"
+    },
+    {
+      "name": "AcmeAdapters",
+      "version": "1.0",
+      "enabled": true,
+      "description": "Database adapter services"
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "assets": [
+    {
+      "qualified_name": "acme.core.util:formatDate",
+      "asset_type": "flow",
+      "checksum": "c-fd-1",
+      "description": "Formats a date",
+      "raw": {
+        "fixture": true,
+        "name": "acme.core.util:formatDate",
+        "type": "flow"
+      }
+    },
+    {
+      "qualified_name": "acme.core.util:Helpers",
+      "asset_type": "java",
+      "checksum": "c-h-1",
+      "description": "Java helpers",
+      "raw": {
+        "fixture": true,
+        "name": "acme.core.util:Helpers",
+        "type": "java"
+      }
+    },
+    {
+      "qualified_name": "acme.core.docs:Order",
+      "asset_type": "document",
+      "checksum": "c-o-1",
+      "description": "Order document type",
+      "raw": {
+        "fixture": true,
+        "name": "acme.core.docs:Order",
+        "type": "document"
+      }
+    },
+    {
+      "qualified_name": "acme.core.docs:Customer",
+      "asset_type": "document",
+      "checksum": "c-c-1",
+      "description": "Customer document type",
+      "raw": {
+        "fixture": true,
+        "name": "acme.core.docs:Customer",
+        "type": "document"
+      }
+    }
+  ]
+}

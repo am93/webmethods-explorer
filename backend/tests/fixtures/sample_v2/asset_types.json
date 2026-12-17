@@ -1,0 +1,9 @@
+[
+  "flow",
+  "java",
+  "adapter_service",
+  "document",
+  "rest_descriptor",
+  "trigger",
+  "adapter_connection"
+]

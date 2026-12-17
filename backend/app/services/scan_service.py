@@ -1,0 +1,747 @@
+"""Scan engine: one ScanManager per app, one active scan per instance.
+
+Semantics (see docs/API_CONTRACT.md "Scans"):
+
+* kinds: ``full`` re-reads every asset (no checksum shortcut) and is the ONLY kind that can
+  mark assets removed; ``incremental`` skips assets whose server checksum is unchanged;
+  ``package`` is incremental for a single package.
+* per-package DB transaction: a failing package records a ``scan_error`` and the scan ends
+  ``partial``; whatever was stored before stays untouched.
+* ``removed_at`` is set only when kind=full AND the scan ended ``succeeded`` (every package
+  and the dependency stage completed, not cancelled). Such a scan has ``complete=true``.
+  Asset-level extraction problems (extraction_error / references_error / ...) do NOT make a
+  scan partial: the listing is still complete; they are counted in ``extraction_errors``.
+* dependencies are resolved AFTER all packages are stored so cross-package targets exist.
+* counters: ``assets_discovered`` = newly created assets, ``assets_updated`` = existing assets
+  whose checksum changed, ``assets_unchanged`` = existing assets with identical checksum.
+* blocking SQLite work runs via ``asyncio.to_thread`` with sync sessions.
+"""
+# ruff: noqa: E501
+from __future__ import annotations
+
+import asyncio
+import inspect
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, TypeVar
+
+from fastapi import FastAPI
+from pydantic import SecretStr
+from sqlalchemy import delete, exists, or_, select, update
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.database.models import (
+    Asset,
+    AssetSnapshot,
+    Dependency,
+    IntegrationServerInstance,
+    Package,
+    Scan,
+    ScanError,
+    new_id,
+    utcnow,
+)
+from app.dependencies.resolver import RawRef, resolve_references, store_dependencies
+from app.scanner.asset_scanner import split_qualified_name
+from app.scanner.asset_types import REGISTRY
+from app.scanner.fixture_source import FixtureInventorySource
+from app.scanner.inventory_source import (
+    AssetKey,
+    InventorySource,
+    PackageInfo,
+    RawAsset,
+    SourceError,
+)
+from app.scanner.is_connector import ISConnectorConfig, ISNotAllowedError
+from app.scanner.is_source import ISInventorySource
+from app.scanner.package_scanner import fetch_package
+from app.services.cache_service import TTLCache
+from app.services.credentials import KeyringCredentialStore
+
+log = logging.getLogger("wm_explorer.scan")
+T = TypeVar("T")
+
+KINDS = ("full", "incremental", "package")
+ACTIVE_STATUSES = ("queued", "running")
+SourceFactory = Callable[[IntegrationServerInstance], "InventorySource | Awaitable[InventorySource]"]
+
+
+class ScanConflictError(Exception):
+    """A scan is already queued/running for the instance (HTTP 409)."""
+
+
+class InstanceNotFoundError(Exception):
+    pass
+
+
+class ScanNotFoundError(Exception):
+    pass
+
+
+class ScanNotActiveError(Exception):
+    """Cancel requested for a scan that is not running in this process (HTTP 409)."""
+
+
+# ----------------------------------------------------------------- default source factory
+
+
+def default_source_factory(app: FastAPI) -> SourceFactory:
+    def build(instance: IntegrationServerInstance) -> InventorySource:
+        cfg = instance.scan_config or {}
+        if cfg.get("source") == "fixture":
+            fixture_dir = cfg.get("fixture_dir")
+            if not fixture_dir:
+                raise SourceError("scan_config.fixture_dir is required for source=fixture", retryable=False)
+            return FixtureInventorySource(Path(fixture_dir), latency_s=float(cfg.get("fixture_latency_s", 0)))
+        store = getattr(app.state, "credential_store", None) or KeyringCredentialStore()
+        password = store.resolve(instance.credential_ref)
+        if password is None:
+            raise SourceError("no credentials available for this instance", category="permission", retryable=False)
+        config = ISConnectorConfig(
+            host=instance.host, port=instance.port, protocol=instance.protocol,
+            username=instance.username, password=SecretStr(password), verify_tls=instance.verify_tls,
+            ca_bundle_path=instance.ca_bundle_path, timeout_s=float(instance.timeout_s),
+            # Opt-in only: read-only behaviour of the pub.assets services is UNVERIFIED.
+            enable_unverified_invokes=bool(cfg.get("enable_unverified_invokes", False)),
+        )  # fmt: skip
+        return ISInventorySource(config)
+
+    return build
+
+
+# ----------------------------------------------------------------- sync DB layer
+
+
+def _chunks(seq: list[Any], n: int = 400):
+    for i in range(0, len(seq), n):
+        yield seq[i : i + n]
+
+
+def _create_scan(sf: sessionmaker[Session], instance_id: str, kind: str, package: str | None):
+    with sf() as s, s.begin():
+        inst = s.get(IntegrationServerInstance, instance_id)
+        if inst is None:
+            raise InstanceNotFoundError(instance_id)
+        busy = s.scalar(
+            select(Scan.id).where(Scan.instance_id == instance_id, Scan.status.in_(ACTIVE_STATUSES)).limit(1)
+        )
+        if busy:
+            raise ScanConflictError(instance_id)
+        scan = Scan(id=new_id(), instance_id=instance_id, kind=kind, status="queued", target_package=package)
+        s.add(scan)
+        s.flush()
+        s.expunge(inst)
+        return scan.id, inst
+
+
+@dataclass
+class Counters:
+    packages_scanned: int = 0
+    assets_discovered: int = 0
+    assets_updated: int = 0
+    assets_unchanged: int = 0
+    assets_removed: int = 0
+    dependencies_discovered: int = 0
+    unresolved_references: int = 0
+    extraction_errors: int = 0
+    api_errors: int = 0
+
+    def add(self, other: dict[str, int]) -> None:
+        for k, v in other.items():
+            setattr(self, k, getattr(self, k) + v)
+
+
+@dataclass
+class ErrorRec:
+    category: str
+    message: str
+    package_name: str | None = None
+    asset_name: str | None = None
+    phase: str | None = None
+
+
+def _insert_errors(s: Session, scan_id: str, instance_id: str, errors: list[ErrorRec]) -> None:
+    for e in errors:
+        s.add(ScanError(scan_id=scan_id, instance_id=instance_id, package_name=e.package_name,
+                        asset_name=e.asset_name, phase=e.phase, category=e.category, message=e.message[:4000]))  # fmt: skip
+
+
+def _write_scan(sf, scan_id: str, counters: Counters | None = None, **fields: Any) -> None:
+    with sf() as s, s.begin():
+        values = dict(fields)
+        if counters is not None:
+            values.update(asdict(counters))
+        s.execute(update(Scan).where(Scan.id == scan_id).values(**values))
+
+
+def _add_errors(sf, scan_id: str, instance_id: str, errors: list[ErrorRec]) -> None:
+    with sf() as s, s.begin():
+        _insert_errors(s, scan_id, instance_id, errors)
+
+
+def _load_known_checksums(sf, instance_id: str, package: str) -> dict[AssetKey, str]:
+    """Server-origin checksums of clean assets; only these may justify skipping a re-read."""
+    out: dict[AssetKey, str] = {}
+    with sf() as s:
+        rows = s.execute(
+            select(Asset.qualified_name, Asset.asset_type, Asset.checksum, Asset.source,
+                   Asset.extraction_status, Asset.references_error, Asset.dependents_error)
+            .where(Asset.instance_id == instance_id, Asset.package_name == package)
+        )  # fmt: skip
+        for qn, typ, ck, src, st, re_, de_ in rows:
+            if ck and st == "ok" and not re_ and not de_ and (src or {}).get("checksum_origin") == "server":
+                out[(qn, typ)] = ck
+    return out
+
+
+@dataclass
+class PackageOutcome:
+    package: str
+    counters: dict[str, int] = field(default_factory=dict)
+    seen: set[tuple[str, str, str]] = field(default_factory=set)
+    changed_ids: list[str] = field(default_factory=list)
+    refs: list[RawRef] = field(default_factory=list)
+
+
+def _apply_full(a: Asset, ra: RawAsset, now: datetime) -> None:
+    ns, name = split_qualified_name(ra.qualified_name)
+    a.namespace_path, a.name = ns, name
+    a.subtype, a.display_name, a.description = ra.subtype, ra.display_name, ra.description
+    a.visibility, a.deprecated, a.version, a.tags = ra.visibility, ra.deprecated, ra.version, ra.tags
+    a.source, a.raw, a.checksum = ra.source, ra.raw, ra.checksum
+    a.last_modified_at = ra.last_modified_at
+    a.extraction_status, a.extraction_error = ra.extraction_status, ra.extraction_error
+    a.references_error, a.dependents_error = ra.references_error, ra.dependents_error
+    a.last_scanned_at, a.removed_at = now, None
+
+
+def _asset_errors(ra: RawAsset) -> list[ErrorRec]:
+    base = dict(category="extraction", package_name=ra.package_name, asset_name=ra.qualified_name)
+    out: list[ErrorRec] = []
+    if ra.extraction_status == "error" or ra.extraction_error:
+        out.append(ErrorRec(message=ra.extraction_error or "extraction failed", phase="extraction", **base))
+    if ra.references_error:
+        out.append(ErrorRec(message=ra.references_error, phase="references", **base))
+    if ra.dependents_error:
+        out.append(ErrorRec(message=ra.dependents_error, phase="dependents", **base))
+    return out
+
+
+def _persist_package(
+    sf, instance_id: str, scan_id: str, info: PackageInfo, assets: list[RawAsset],
+    warnings: list[tuple[str, str]], evidence_source: str, *, force: bool,
+) -> PackageOutcome:
+    """One transaction for the whole package (all-or-nothing)."""
+    now = utcnow()
+    out = PackageOutcome(info.name)
+    c = dict.fromkeys(("assets_discovered", "assets_updated", "assets_unchanged",
+                       "extraction_errors", "api_errors"), 0)  # fmt: skip
+    with sf() as s, s.begin():
+        pkg = s.scalar(select(Package).where(Package.instance_id == instance_id, Package.name == info.name))
+        if pkg is None:
+            pkg = Package(id=new_id(), instance_id=instance_id, name=info.name, first_seen_at=now)
+            s.add(pkg)
+        pkg.version, pkg.enabled, pkg.description, pkg.raw = info.version, info.enabled, info.description, info.raw
+        pkg.last_scanned_at, pkg.removed_at = now, None
+        s.flush()
+        existing = {
+            (a.qualified_name, a.asset_type): a
+            for a in s.scalars(select(Asset).where(Asset.instance_id == instance_id, Asset.package_name == info.name))
+        }
+        errors: list[ErrorRec] = []
+        for cat, msg in warnings:
+            errors.append(ErrorRec(category=cat, message=msg, package_name=info.name, phase="warning"))
+            c["api_errors" if cat == "api" else "extraction_errors"] += 1
+        for ra in assets:
+            key = (ra.qualified_name, ra.asset_type or "")
+            a = existing.get(key)
+            out.seen.add((info.name, *key))
+            if ra.stub:
+                if a is not None and a.checksum == ra.checksum:
+                    a.last_scanned_at, a.removed_at = now, None
+                    c["assets_unchanged"] += 1
+                else:
+                    errors.append(ErrorRec("extraction", "source returned an unchanged-stub for an asset "
+                                           "that is not stored with that checksum", info.name, ra.qualified_name, "stub"))  # fmt: skip
+                    c["extraction_errors"] += 1
+                continue
+            asset_errors = _asset_errors(ra)
+            errors.extend(asset_errors)
+            if asset_errors:
+                c["extraction_errors"] += 1
+            if ra.extraction_status == "error":
+                # Keep previously extracted metadata; record only the failure.
+                if a is None:
+                    a = Asset(id=new_id(), instance_id=instance_id, package_id=pkg.id, package_name=info.name,
+                              qualified_name=ra.qualified_name, asset_type=ra.asset_type or "", raw=ra.raw,
+                              first_discovered_at=now)  # fmt: skip
+                    a.namespace_path, a.name = split_qualified_name(ra.qualified_name)
+                    s.add(a)
+                    c["assets_discovered"] += 1
+                else:
+                    c["assets_unchanged"] += 1
+                a.extraction_status, a.extraction_error = "error", ra.extraction_error or "extraction failed"
+                a.references_error, a.dependents_error = ra.references_error, ra.dependents_error
+                a.last_scanned_at, a.removed_at = now, None
+                continue
+            is_new = a is None
+            changed = is_new or a.checksum != ra.checksum
+            if is_new:
+                a = Asset(id=new_id(), instance_id=instance_id, package_id=pkg.id, package_name=info.name,
+                          qualified_name=ra.qualified_name, asset_type=ra.asset_type or "", first_discovered_at=now)  # fmt: skip
+                s.add(a)
+                c["assets_discovered"] += 1
+            elif changed:
+                c["assets_updated"] += 1
+            else:
+                c["assets_unchanged"] += 1
+            retry = (
+                a.extraction_status != "ok" or a.references_error or a.dependents_error  # previously degraded
+            ) and not is_new
+            a.package_id = pkg.id
+            _apply_full(a, ra, now)
+            if changed:
+                s.add(AssetSnapshot(asset_id=a.id, scan_id=scan_id, checksum=ra.checksum, raw=ra.raw))
+            if changed or force or retry:
+                out.changed_ids.append(a.id)
+                for e in ra.references:
+                    out.refs.append(_raw_ref(ra, info.name, e, "references", a.id, evidence_source))
+                for e in ra.dependents:
+                    out.refs.append(_raw_ref(ra, info.name, e, "dependents", a.id, evidence_source))
+        _insert_errors(s, scan_id, instance_id, errors)
+    out.counters = c
+    return out
+
+
+def _raw_ref(ra: RawAsset, pkg: str, e, kind: str, owner_id: str, evidence_source: str) -> RawRef:
+    return RawRef(
+        owner_qualified_name=ra.qualified_name, owner_package=pkg, other_qualified_name=e.qualified_name,
+        kind=kind, owner_type=ra.asset_type, other_type=e.asset_type, other_package=e.package,
+        relationship_type=e.relationship_type, evidence_source=evidence_source,
+        evidence={"reported_by": owner_id},
+    )  # fmt: skip
+
+
+def _refresh_dependencies(
+    sf, instance_id: str, scan_id: str, changed_ids: list[str], refs: list[RawRef], new_assets: int
+) -> tuple[int, int]:
+    """Replace server-reported dependencies of changed assets; returns (inserted, unresolved)."""
+    with sf() as s, s.begin():
+        for chunk in _chunks(changed_ids):
+            s.execute(
+                delete(Dependency).where(
+                    Dependency.instance_id == instance_id,
+                    Dependency.discovery_method == "server_reported",
+                    or_(
+                        Dependency.source_asset_id.in_(chunk),
+                        Dependency.evidence["reported_by"].as_string().in_(chunk),
+                    ),
+                )
+            )
+        result = resolve_references(s, instance_id, refs)
+        inserted = store_dependencies(s, instance_id, result.dependencies, scan_id=scan_id)
+        unresolved = result.unresolved_count
+        if new_assets:
+            _reresolve_unresolved(s, instance_id, scan_id)
+    return inserted, unresolved
+
+
+def _reresolve_unresolved(s: Session, instance_id: str, scan_id: str) -> None:
+    """New assets may satisfy references that were unresolved earlier (other packages)."""
+    rows = s.execute(
+        select(Dependency, Asset)
+        .join(Asset, Asset.id == Dependency.source_asset_id)
+        .where(Dependency.instance_id == instance_id, Dependency.resolution_status == "unresolved",
+               Dependency.target_asset_id.is_(None), Dependency.discovery_method == "server_reported",
+               Asset.removed_at.is_(None))
+    ).all()  # fmt: skip
+    if not rows:
+        return
+    refs = [
+        RawRef(owner_qualified_name=a.qualified_name, owner_package=a.package_name, owner_type=a.asset_type,
+               other_qualified_name=d.target_ref or "", other_package=d.target_package,
+               relationship_type=d.relationship_type, evidence_source=d.evidence_source,
+               evidence={k: v for k, v in (d.evidence or {}).items() if k == "reported_by"})
+        for d, a in rows
+    ]  # fmt: skip
+    result = resolve_references(s, instance_id, refs)
+    resolved = [d for d in result.dependencies if d.target_asset_id is not None]
+    if not resolved:
+        return
+    store_dependencies(s, instance_id, resolved, scan_id=scan_id)
+    s.flush()
+    for d, _a in rows:
+        # drop the stale unresolved row once a resolved edge to a same-named target exists
+        covered = s.scalar(
+            select(
+                exists().where(
+                    Dependency.source_asset_id == d.source_asset_id,
+                    Dependency.relationship_type == d.relationship_type,
+                    Dependency.resolution_status == "resolved",
+                    Dependency.target_asset_id.in_(
+                        select(Asset.id).where(Asset.instance_id == instance_id,
+                                               Asset.qualified_name == d.target_ref, Asset.removed_at.is_(None))
+                    ),
+                )
+            )
+        )  # fmt: skip
+        if covered:
+            s.delete(d)
+
+
+def _invalidate_checksums(sf, ids: list[str]) -> None:
+    """Dependency refresh failed: force these assets to look changed on the next scan."""
+    with sf() as s, s.begin():
+        for chunk in _chunks(ids):
+            s.execute(update(Asset).where(Asset.id.in_(chunk)).values(checksum=None))
+
+
+def _mark_removed(sf, instance_id: str, seen: set[tuple[str, str, str]], package_names: set[str]) -> int:
+    now = utcnow()
+    with sf() as s, s.begin():
+        gone = [
+            aid for aid, pkg, qn, typ in s.execute(
+                select(Asset.id, Asset.package_name, Asset.qualified_name, Asset.asset_type)
+                .where(Asset.instance_id == instance_id, Asset.removed_at.is_(None))
+            ) if (pkg, qn, typ) not in seen
+        ]  # fmt: skip
+        for chunk in _chunks(gone):
+            s.execute(update(Asset).where(Asset.id.in_(chunk)).values(removed_at=now))
+        s.execute(
+            update(Package)
+            .where(Package.instance_id == instance_id, Package.removed_at.is_(None),
+                   Package.name.not_in(package_names))
+            .values(removed_at=now)
+        )  # fmt: skip
+        return len(gone)
+
+
+def _recover_interrupted(sf) -> int:
+    with sf() as s, s.begin():
+        res = s.execute(
+            update(Scan).where(Scan.status.in_(ACTIVE_STATUSES))
+            .values(status="interrupted", complete=False, ended_at=utcnow())
+        )  # fmt: skip
+        return res.rowcount or 0
+
+
+# ----------------------------------------------------------------- manager
+
+
+@dataclass
+class _Run:
+    scan_id: str
+    instance: IntegrationServerInstance
+    kind: str
+    package: str | None
+    cancel: asyncio.Event = field(default_factory=asyncio.Event)
+    db_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    counters: Counters = field(default_factory=Counters)
+    task: asyncio.Task | None = None
+    packages_total: int = 0
+    packages_done: int = 0
+    current_package: str | None = None
+    phase: str = "queued"
+    failures: int = 0
+    successes: int = 0
+    seen: set[tuple[str, str, str]] = field(default_factory=set)
+    changed_ids: list[str] = field(default_factory=list)
+    refs: list[RawRef] = field(default_factory=list)
+
+    @property
+    def progress(self) -> dict[str, Any]:
+        return {"phase": self.phase, "packages_total": self.packages_total,
+                "packages_done": self.packages_done, "current_package": self.current_package}  # fmt: skip
+
+
+def _category(exc: BaseException) -> str:
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    cat = getattr(exc, "category", None)
+    if cat in ("auth", "permission"):
+        return "permission"
+    if cat == "timeout":
+        return "timeout"
+    if cat == "extraction":
+        return "extraction"
+    return "api"
+
+
+def _retryable(exc: BaseException) -> bool:
+    if isinstance(exc, ISNotAllowedError):
+        return False
+    if isinstance(exc, SourceError):
+        return exc.retryable
+    return _category(exc) not in ("permission",)
+
+
+class ScanManager:
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        source_factory: SourceFactory,
+        *,
+        cache: TTLCache | None = None,
+        backoff_s: float = 0.5,
+    ):
+        self.sf = session_factory
+        self.source_factory = source_factory
+        self.cache = cache or TTLCache()
+        self.backoff_s = backoff_s
+        self._runs: dict[str, _Run | None] = {}  # instance_id -> run (None while reserving)
+        self._by_scan: dict[str, _Run] = {}
+
+    # -- public
+    async def start(self, instance_id: str, kind: str, package: str | None = None) -> str:
+        if kind not in KINDS:
+            raise ValueError(f"kind must be one of {KINDS}")
+        if kind == "package" and not package:
+            raise ValueError("kind=package requires a package name")
+        if instance_id in self._runs:
+            raise ScanConflictError(instance_id)
+        self._runs[instance_id] = None  # reserve the slot before awaiting
+        try:
+            scan_id, instance = await asyncio.to_thread(
+                _create_scan, self.sf, instance_id, kind, package if kind == "package" else None
+            )
+        except BaseException:
+            self._runs.pop(instance_id, None)
+            raise
+        run = _Run(scan_id, instance, kind, package if kind == "package" else None)
+        self._runs[instance_id] = run
+        self._by_scan[scan_id] = run
+        run.task = asyncio.create_task(self._run(run), name=f"scan-{scan_id}")
+        return scan_id
+
+    def request_cancel(self, scan_id: str) -> None:
+        run = self._by_scan.get(scan_id)
+        if run is None:
+            raise ScanNotActiveError(scan_id)
+        run.cancel.set()
+
+    def is_active(self, instance_id: str) -> bool:
+        return instance_id in self._runs
+
+    async def wait(self, scan_id: str) -> None:
+        run = self._by_scan.get(scan_id)
+        if run is not None and run.task is not None:
+            await asyncio.gather(run.task, return_exceptions=True)
+
+    async def shutdown(self) -> None:
+        """Interrupt running scans (their task marks them ``interrupted``)."""
+        tasks = [r.task for r in self._by_scan.values() if r.task and not r.task.done()]
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    # -- internals
+    async def _db(self, fn: Callable[..., T], *args: Any, **kw: Any) -> T:
+        return await asyncio.to_thread(fn, *args, **kw)
+
+    async def _guarded(self, run: _Run, call: Callable[[], Awaitable[T]], label: str) -> T:
+        cfg = run.instance.scan_config or {}
+        attempts = int(cfg.get("retries", 2)) + 1
+        timeout = float(cfg.get("call_timeout_s", 600))
+        for i in range(attempts):
+            if run.cancel.is_set():
+                raise asyncio.CancelledError  # caught as cooperative cancel by callers
+            try:
+                return await asyncio.wait_for(call(), timeout)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if i == attempts - 1 or not _retryable(exc):
+                    raise
+                log.warning("scan %s: %s failed (%s); retry %d", run.scan_id, label, exc, i + 1)
+                await asyncio.sleep(self.backoff_s * (2**i))
+        raise AssertionError("unreachable")
+
+    async def _make_source(self, instance: IntegrationServerInstance) -> InventorySource:
+        src = self.source_factory(instance)
+        if inspect.isawaitable(src):
+            src = await src
+        return src
+
+    async def _run(self, run: _Run) -> None:
+        iid = run.instance.id
+        try:
+            await self._db(_write_scan, self.sf, run.scan_id, status="running", started_at=utcnow(),
+                           progress=run.progress)  # fmt: skip
+            status = await self._execute(run)
+        except asyncio.CancelledError:
+            # task cancelled by shutdown(): leave a truthful terminal state
+            _write_scan(self.sf, run.scan_id, run.counters, status="interrupted", complete=False,
+                        ended_at=utcnow(), progress=run.progress)  # fmt: skip
+            raise
+        except Exception as exc:  # noqa: BLE001 - last-resort: persist as failed
+            log.exception("scan %s crashed", run.scan_id)
+            err = ErrorRec(_category(exc), f"{type(exc).__name__}: {exc}", phase="scan")
+            run.counters.api_errors += 1
+            await self._db(_add_errors, self.sf, run.scan_id, iid, [err])
+            status = "failed"
+        try:
+            complete = status == "succeeded" and run.kind == "full"
+            run.phase = "done"
+            await self._db(_write_scan, self.sf, run.scan_id, run.counters, status=status, complete=complete,
+                           ended_at=utcnow(), progress=run.progress)  # fmt: skip
+        finally:
+            self._runs.pop(iid, None)
+            self._by_scan.pop(run.scan_id, None)
+            self.cache.invalidate_instance(iid)
+
+    async def _persist_state(self, run: _Run) -> None:
+        async with run.db_lock:
+            await self._db(_write_scan, self.sf, run.scan_id, run.counters, progress=run.progress)
+
+    async def _execute(self, run: _Run) -> str:
+        iid = run.instance.id
+        cfg = run.instance.scan_config or {}
+        source = await self._make_source(run.instance)
+        guard: Callable[..., Awaitable[Any]] = lambda call, label: self._guarded(run, call, label)  # noqa: E731
+        try:
+            async with source:
+                run.phase = "listing"
+                packages = await guard(source.list_packages, "list_packages")
+                try:
+                    types = await self.cache.get_or_load(
+                        iid, "asset_types", lambda: guard(source.list_asset_types, "list_asset_types")
+                    )
+                    REGISTRY.observe(types)
+                except Exception as exc:  # noqa: BLE001 - informational only
+                    log.warning("asset type listing failed: %s", exc)
+                if run.kind == "package":
+                    packages = [p for p in packages if p.name == run.package]
+                    if not packages:
+                        raise SourceError(f"package {run.package!r} not reported by the server", retryable=False)
+                run.packages_total = len(packages)
+                run.phase = "scanning"
+                await self._persist_state(run)
+                sem = asyncio.Semaphore(max(1, min(16, int(cfg.get("concurrency", 4)))))
+                await asyncio.gather(*(self._scan_package(run, source, p, sem) for p in packages))
+                names = {p.name for p in packages}
+        except SourceError as exc:
+            run.counters.api_errors += 1
+            await self._db(_add_errors, self.sf, run.scan_id, iid,
+                           [ErrorRec(_category(exc), str(exc), phase="listing")])  # fmt: skip
+            return "failed"
+        except asyncio.CancelledError:
+            if not run.cancel.is_set():
+                raise
+            names = set()  # cooperative cancel raised inside a guarded call
+        except Exception as exc:  # noqa: BLE001
+            run.counters.api_errors += 1
+            await self._db(_add_errors, self.sf, run.scan_id, iid,
+                           [ErrorRec(_category(exc), f"{type(exc).__name__}: {exc}", phase="listing")])  # fmt: skip
+            return "failed"
+
+        # Dependencies of everything committed so far - even when cancelled/partial -
+        # otherwise unchanged checksums would hide the missing refresh forever.
+        dep_ok = True
+        if run.changed_ids or run.refs:
+            run.phase = "dependencies"
+            try:
+                inserted, unresolved = await self._db(
+                    _refresh_dependencies, self.sf, iid, run.scan_id, run.changed_ids, run.refs,
+                    run.counters.assets_discovered,
+                )  # fmt: skip
+                run.counters.dependencies_discovered += inserted
+                run.counters.unresolved_references += unresolved
+            except Exception as exc:  # noqa: BLE001
+                dep_ok = False
+                run.counters.api_errors += 1
+                log.exception("dependency refresh failed")
+                await self._db(_add_errors, self.sf, run.scan_id, iid,
+                               [ErrorRec("api", f"dependency refresh failed: {exc}", phase="dependencies")])  # fmt: skip
+                await self._db(_invalidate_checksums, self.sf, run.changed_ids)
+
+        if run.cancel.is_set():
+            return "cancelled"
+        if run.failures and not run.successes:
+            return "failed"
+        if run.failures or not dep_ok:
+            return "partial"
+        if run.kind == "full":
+            run.phase = "removal"
+            try:
+                run.counters.assets_removed = await self._db(_mark_removed, self.sf, iid, run.seen, names)
+            except Exception as exc:  # noqa: BLE001
+                run.counters.api_errors += 1
+                await self._db(_add_errors, self.sf, run.scan_id, iid,
+                               [ErrorRec("api", f"removal pass failed: {exc}", phase="removal")])  # fmt: skip
+                return "partial"
+        return "succeeded"
+
+    async def _scan_package(
+        self, run: _Run, source: InventorySource, info: PackageInfo, sem: asyncio.Semaphore
+    ) -> None:
+        iid = run.instance.id
+        async with sem:
+            if run.cancel.is_set():
+                return
+            run.current_package = info.name
+            try:
+                known = await self._db(_load_known_checksums, self.sf, iid, info.name)
+                guard = lambda call, label: self._guarded(run, call, label)  # noqa: E731
+                fetched = await fetch_package(source, info.name, known, force=run.kind == "full", guard=guard)
+                if run.cancel.is_set():
+                    return
+                async with run.db_lock:
+                    out = await self._db(
+                        _persist_package, self.sf, iid, run.scan_id, info, fetched.assets, fetched.warnings,
+                        source.evidence_source, force=run.kind == "full",
+                    )  # fmt: skip
+                run.counters.add(out.counters)
+                run.counters.packages_scanned += 1
+                run.seen |= out.seen
+                run.changed_ids.extend(out.changed_ids)
+                run.refs.extend(out.refs)
+                run.successes += 1
+            except asyncio.CancelledError:
+                if run.cancel.is_set():
+                    return  # cooperative cancel
+                raise
+            except Exception as exc:  # noqa: BLE001 - package failure is recorded, scan goes on
+                run.failures += 1
+                run.counters.api_errors += 1
+                log.warning("scan %s: package %s failed: %s", run.scan_id, info.name, exc)
+                await self._db(_add_errors, self.sf, run.scan_id, iid,
+                               [ErrorRec(_category(exc), f"{type(exc).__name__}: {exc}"[:2000],
+                                         package_name=info.name, phase="package")])  # fmt: skip
+            finally:
+                run.packages_done += 1
+                try:
+                    await self._persist_state(run)
+                except Exception:  # noqa: BLE001
+                    log.exception("could not persist scan progress")
+
+
+# ----------------------------------------------------------------- app wiring
+
+
+def get_manager(app: FastAPI) -> ScanManager:
+    mgr = getattr(app.state, "scan_manager", None)
+    if mgr is None:
+        default = default_source_factory(app)
+
+        def factory(instance: IntegrationServerInstance):
+            custom = getattr(app.state, "inventory_source_factory", None)
+            return (custom or default)(instance)
+
+        mgr = ScanManager(app.state.session_factory, factory)
+        app.state.scan_manager = mgr
+    return mgr
+
+
+async def startup_recover(app: FastAPI) -> int:
+    """Mark scans left ``queued``/``running`` by a previous process as ``interrupted``."""
+    return await asyncio.to_thread(_recover_interrupted, app.state.session_factory)
+
+
+async def shutdown(app: FastAPI) -> None:
+    mgr = getattr(app.state, "scan_manager", None)
+    if mgr is not None:
+        await mgr.shutdown()

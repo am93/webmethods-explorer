@@ -75,7 +75,7 @@ hiddenimports += collect_submodules("app")
 hiddenimports += collect_submodules("alembic")
 hiddenimports += collect_submodules("uvicorn")  # loops/protocols/lifespan are chosen at runtime
 hiddenimports += collect_submodules("sqlalchemy.dialects.sqlite")
-hiddenimports += ["sqlalchemy.dialects.sqlite.pysqlite", "mako.template", "pydantic_settings", "sqlite3"]
+hiddenimports += ["sqlalchemy.dialects.sqlite.pysqlite", "mako.template", "pydantic_settings", "sqlite3", "yaml", "keyring"]
 for optional in ("websockets", "wsproto", "httptools", "h11", "anyio._backends._asyncio"):
     hiddenimports.append(optional)
 

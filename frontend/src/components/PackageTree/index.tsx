@@ -7,6 +7,8 @@ import { inventoryKeys, useInstances, usePackages } from "../../hooks/useInvento
 import { selectionStore, useSelection } from "../../stores/selectionStore";
 import { SearchControls, SearchResults } from "../Search";
 import { emptySearch, useDebouncedValue, type SearchState } from "../Search/searchState";
+import { dialogStore } from "../Instances/dialogStore";
+import ScanChip from "../Scans/ScanChip";
 import { AssetTypeIcon } from "./assetIcon";
 import {
   applyClick, flattenTree, revealChain, type ChildState, type ExpandedMap, type Row,
@@ -14,6 +16,7 @@ import {
 
 export const ROW_HEIGHT = 26;
 const OVERSCAN = 12;
+const ADD_INSTANCE = "__add_instance__";
 const FALLBACK_VIEWPORT = 600;
 
 interface MenuState {
@@ -308,7 +311,20 @@ export default function PackageBrowser() {
 
   if (instances.isLoading) return <div className="p-3 text-xs text-muted">Loading instances…</div>;
   if (instances.error) return <div role="alert" className="p-3 text-xs text-red-400">Failed to load instances: {(instances.error as Error).message}</div>;
-  if (!list?.length) return <div className="p-3 text-sm text-muted">No Integration Server configured. Add an instance to begin.</div>;
+  if (!list?.length) {
+    return (
+      <div className="flex flex-col items-start gap-3 p-4 text-sm text-muted">
+        <p>No Integration Server configured. Add an instance to begin.</p>
+        <button
+          onClick={() => dialogStore.open("instances", { add: true })}
+          className="flex items-center gap-1.5 rounded border border-accent/60 bg-accent/20 px-3 py-1.5 text-xs text-ink hover:bg-accent/30"
+        >
+          <Plus size={13} /> Add instance…
+        </button>
+        <p className="text-xs">You can also try the offline demo by choosing "Demo (fixture) source" in the form.</p>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -316,11 +332,16 @@ export default function PackageBrowser() {
         <select
           aria-label="Integration Server instance"
           value={instanceId ?? ""}
-          onChange={(e) => selectionStore.setInstance(e.target.value)}
+          onChange={(e) => {
+            if (e.target.value === ADD_INSTANCE) dialogStore.open("instances", { add: true });
+            else selectionStore.setInstance(e.target.value);
+          }}
           className="w-full rounded border border-line bg-surface px-1.5 py-1 text-sm focus:border-accent focus:outline-none"
         >
           {list.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
+          <option value={ADD_INSTANCE}>Add instance…</option>
         </select>
+        {instanceId && <div className="mt-1.5"><ScanChip instanceId={instanceId} /></div>}
       </div>
       <SearchControls instanceId={instanceId} value={search} onChange={setSearch} />
       {searching && (

@@ -1,0 +1,167 @@
+"""SQLite online backups and staged restores.
+
+Restore never replaces the live DB while the app runs: it is validated and copied to
+``data/restore.pending``; ``apply_pending_restore`` swaps it in at the next startup.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import re
+import shutil
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+from app.portable.paths import AppPaths
+
+log = logging.getLogger("wm_explorer.backup")
+
+PENDING_NAME = "restore.pending"
+_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,150}\.db$")
+
+
+class BackupError(Exception):
+    """Invalid request (maps to 400/404)."""
+
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+@dataclass(frozen=True)
+class BackupInfo:
+    file: str
+    size: int
+    created_at: datetime
+
+
+def _info(p: Path) -> BackupInfo:
+    st = p.stat()
+    return BackupInfo(p.name, st.st_size, datetime.fromtimestamp(st.st_mtime, UTC))
+
+
+def _ro_connect(path: Path) -> sqlite3.Connection:
+    return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+
+
+def create_backup(paths: AppPaths) -> BackupInfo:
+    paths.backups.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    dest = paths.backups / f"backup-{stamp}.db"
+    n = 1
+    while dest.exists():
+        n += 1
+        dest = paths.backups / f"backup-{stamp}-{n}.db"
+    _sqlite_copy(paths.database_file, dest)
+    return _info(dest)
+
+
+def _sqlite_copy(src_path: Path, dest: Path) -> None:
+    """Online backup (consistent even with WAL and concurrent writers) via a temp file."""
+    tmp = dest.with_name(dest.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    src = sqlite3.connect(str(src_path))
+    try:
+        dst = sqlite3.connect(str(tmp))
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    finally:
+        src.close()
+    os.replace(tmp, dest)
+
+
+def list_backups(paths: AppPaths) -> list[BackupInfo]:
+    if not paths.backups.is_dir():
+        return []
+    items = [
+        _info(p) for p in paths.backups.iterdir()
+        if p.is_file() and not p.is_symlink() and _FILENAME_RE.match(p.name)
+    ]
+    return sorted(items, key=lambda i: (i.created_at, i.file), reverse=True)
+
+
+def _validate_db(path: Path) -> None:
+    try:
+        conn = _ro_connect(path)
+    except sqlite3.Error:
+        raise BackupError("File is not a valid SQLite database") from None
+    try:
+        row = conn.execute("PRAGMA quick_check").fetchone()
+        if not row or row[0] != "ok":
+            raise BackupError("Database failed integrity check")
+        has = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alembic_version'"
+        ).fetchone()
+        if not has:
+            raise BackupError("Not a webMethods Explorer database (no alembic_version table)")
+    except sqlite3.Error:
+        raise BackupError("File is not a valid SQLite database") from None
+    finally:
+        conn.close()
+
+
+def resolve_backup_file(paths: AppPaths, name: str) -> Path:
+    if not isinstance(name, str) or not _FILENAME_RE.match(name) or ".." in name:
+        raise BackupError("Invalid backup file name")
+    root = paths.backups.resolve()
+    candidate = root / name
+    if candidate.is_symlink() or not candidate.is_file():
+        raise BackupError("Backup not found", 404)
+    if candidate.resolve().parent != root:
+        raise BackupError("Invalid backup file name")
+    return candidate
+
+
+def stage_restore(paths: AppPaths, name: str) -> BackupInfo:
+    src = resolve_backup_file(paths, name)
+    _validate_db(src)
+    pending = paths.data / PENDING_NAME
+    tmp = pending.with_name(pending.name + ".tmp")
+    paths.data.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, tmp)
+    os.replace(tmp, pending)
+    log.info("Restore of %s staged; applies at next startup", name)
+    return _info(src)
+
+
+def pending_restore_exists(paths: AppPaths) -> bool:
+    return (paths.data / PENDING_NAME).is_file()
+
+
+def apply_pending_restore(paths: AppPaths) -> bool:
+    """Call before the DB engine is created. Returns True if a restore was applied."""
+    pending = paths.data / PENDING_NAME
+    if not pending.is_file():
+        return False
+    try:
+        _validate_db(pending)
+    except BackupError as exc:
+        log.error("Discarding invalid staged restore: %s", exc)
+        pending.unlink(missing_ok=True)
+        return False
+    db = paths.database_file
+    try:
+        if db.exists():
+            paths.backups.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+            keep = paths.backups / f"pre-restore-{stamp}.db"
+            n = 1
+            while keep.exists():
+                n += 1
+                keep = paths.backups / f"pre-restore-{stamp}-{n}.db"
+            _sqlite_copy(db, keep)  # includes anything still in the WAL
+        for suffix in ("", "-wal", "-shm"):
+            Path(str(db) + suffix).unlink(missing_ok=True)
+        os.replace(pending, db)
+    except Exception:
+        log.exception("Applying staged restore failed; keeping current database")
+        return False
+    log.info("Restored database from staged backup")
+    return True

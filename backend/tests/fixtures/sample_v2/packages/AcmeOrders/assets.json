@@ -1,0 +1,133 @@
+{
+  "assets": [
+    {
+      "qualified_name": "acme.orders.flows:processOrder",
+      "asset_type": "flow",
+      "checksum": "o-po-2",
+      "description": "Processes an order (v2)",
+      "raw": {
+        "fixture": true,
+        "name": "acme.orders.flows:processOrder",
+        "type": "flow"
+      },
+      "references": [
+        {
+          "qualified_name": "acme.core.util:formatDate",
+          "asset_type": "flow",
+          "package": "AcmeCore"
+        },
+        {
+          "qualified_name": "acme.core.docs:Order",
+          "asset_type": "document",
+          "package": "AcmeCore"
+        },
+        {
+          "qualified_name": "acme.orders.flows:validate",
+          "asset_type": "flow"
+        },
+        {
+          "qualified_name": "acme.legacy.billing:charge",
+          "asset_type": "flow"
+        },
+        {
+          "qualified_name": "acme.core.util:Helpers",
+          "asset_type": "java",
+          "package": "AcmeCore"
+        }
+      ],
+      "dependents": [
+        {
+          "qualified_name": "acme.orders.triggers:orderTrigger",
+          "asset_type": "trigger"
+        }
+      ]
+    },
+    {
+      "qualified_name": "acme.orders.flows:validate",
+      "asset_type": "flow",
+      "checksum": null,
+      "description": "Validates",
+      "raw": {
+        "fixture": true,
+        "name": "acme.orders.flows:validate",
+        "type": "flow"
+      },
+      "references": [
+        {
+          "qualified_name": "acme.core.docs:Order",
+          "asset_type": "document"
+        }
+      ]
+    },
+    {
+      "qualified_name": "acme.orders.rest:ordersApi",
+      "asset_type": "rest_descriptor",
+      "checksum": "o-api-1",
+      "description": "Orders REST API",
+      "raw": {
+        "fixture": true,
+        "name": "acme.orders.rest:ordersApi",
+        "type": "rest_descriptor"
+      },
+      "references": [
+        {
+          "qualified_name": "acme.orders.flows:processOrder",
+          "asset_type": "flow"
+        }
+      ]
+    },
+    {
+      "qualified_name": "acme.orders.triggers:orderTrigger",
+      "asset_type": "trigger",
+      "checksum": null,
+      "description": "Order trigger",
+      "raw": {
+        "fixture": true,
+        "name": "acme.orders.triggers:orderTrigger",
+        "type": "trigger"
+      }
+    },
+    {
+      "qualified_name": "acme.orders.flows:broken",
+      "asset_type": "flow",
+      "checksum": null,
+      "description": null,
+      "raw": {
+        "fixture": true,
+        "name": "acme.orders.flows:broken",
+        "type": "flow"
+      },
+      "extraction_status": "error",
+      "extraction_error": "Could not read node.ndf: unexpected end of file"
+    },
+    {
+      "qualified_name": "acme.orders.flows:partialRefs",
+      "asset_type": "flow",
+      "checksum": "o-pr-1",
+      "description": "References failed",
+      "raw": {
+        "fixture": true,
+        "name": "acme.orders.flows:partialRefs",
+        "type": "flow"
+      },
+      "references_error": "getReferences timed out"
+    },
+    {
+      "qualified_name": "acme.orders.flows:cancelOrder",
+      "asset_type": "flow",
+      "checksum": "o-co-1",
+      "description": "New in v2",
+      "raw": {
+        "fixture": true,
+        "name": "acme.orders.flows:cancelOrder",
+        "type": "flow"
+      },
+      "references": [
+        {
+          "qualified_name": "acme.core.docs:Order",
+          "asset_type": "document"
+        }
+      ]
+    }
+  ]
+}

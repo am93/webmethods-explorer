@@ -8,10 +8,12 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import application, dependencies, instances, packages, search
+from app.api import application, backups, dependencies, exports, instances, packages, scans, search, settings
 from app.api import assets as assets_api
 from app.database.database import create_db_engine, make_session_factory, run_migrations
 from app.portable.paths import AppPaths, resolve_paths, static_dir
+from app.services import scan_service
+from app.services.connection_tester import ISConnectionTester
 from app.version import __version__
 
 log = logging.getLogger("wm_explorer")
@@ -27,12 +29,19 @@ def create_app(paths: AppPaths | None = None, static: Path | None = None) -> Fas
         app.state.paths = paths
         app.state.engine = engine
         app.state.session_factory = make_session_factory(engine)
+        app.state.connection_tester = ISConnectionTester()
+        await scan_service.startup_recover(app)
         log.info("Database ready at %s", paths.database_file)
         yield
+        await scan_service.shutdown(app)
         engine.dispose()
 
     app = FastAPI(title="webMethods Explorer", version=__version__, lifespan=lifespan)
-    for module in (application, instances, packages, assets_api, search, dependencies):
+    routers = (
+        application, instances, packages, assets_api, search,
+        dependencies, exports, settings, backups, scans,
+    )
+    for module in routers:
         app.include_router(module.router)
 
     root = static if static is not None else static_dir()

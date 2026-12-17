@@ -1,7 +1,9 @@
 import { useState, type ReactNode } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
-import { Info, Network } from "lucide-react";
+import { Info, Network, RefreshCw, Server, Settings } from "lucide-react";
 import { useVersion } from "../../hooks/useVersion";
+import { dialogStore } from "../Instances/dialogStore";
+import ManagementDialogs from "../Settings/ManagementDialogs";
 
 function Handle() {
   return <Separator className="w-px bg-line transition-colors hover:bg-accent data-[separator=active]:bg-accent" />;
@@ -44,11 +46,23 @@ export default function AppLayout({ browser, graph, details }: AppLayoutProps) {
         <Network size={18} className="text-accent" />
         <span className="text-sm font-semibold">webMethods Explorer</span>
         <span className="ml-2 text-xs text-muted">read-only dependency explorer</span>
-        <button aria-label="About" onClick={() => setAbout((v) => !v)} className="ml-auto rounded p-1.5 text-muted hover:bg-line hover:text-ink">
+        <div className="ml-auto flex items-center gap-1">
+          <button aria-label="Instances" title="Instances" onClick={() => dialogStore.open("instances")} className="rounded p-1.5 text-muted hover:bg-line hover:text-ink">
+            <Server size={16} />
+          </button>
+          <button aria-label="Scans" title="Scans" onClick={() => dialogStore.open("scans")} className="rounded p-1.5 text-muted hover:bg-line hover:text-ink">
+            <RefreshCw size={16} />
+          </button>
+          <button aria-label="Settings" title="Settings" onClick={() => dialogStore.open("settings")} className="rounded p-1.5 text-muted hover:bg-line hover:text-ink">
+            <Settings size={16} />
+          </button>
+        </div>
+        <button aria-label="About" onClick={() => setAbout((v) => !v)} className="rounded p-1.5 text-muted hover:bg-line hover:text-ink">
           <Info size={16} />
         </button>
       </header>
       {about && <About onClose={() => setAbout(false)} />}
+      <ManagementDialogs />
       <Group orientation="horizontal" className="flex-1">
         <Panel defaultSize="22%" minSize="14%" className="flex flex-col bg-panel">
           <PanelHeader>Packages</PanelHeader>

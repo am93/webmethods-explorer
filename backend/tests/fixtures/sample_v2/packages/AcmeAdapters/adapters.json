@@ -1,0 +1,15 @@
+{
+  "assets": [
+    {
+      "qualified_name": "acme.adapters.jdbc:conn",
+      "asset_type": "adapter_connection",
+      "checksum": "a-conn-1",
+      "description": "JDBC connection",
+      "raw": {
+        "fixture": true,
+        "name": "acme.adapters.jdbc:conn",
+        "type": "adapter_connection"
+      }
+    }
+  ]
+}

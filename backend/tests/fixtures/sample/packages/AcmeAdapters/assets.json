@@ -1,0 +1,37 @@
+{
+  "assets": [
+    {
+      "qualified_name": "acme.adapters.jdbc:getCustomer",
+      "asset_type": "adapter_service",
+      "checksum": "a-gc-1",
+      "description": "Selects a customer",
+      "raw": {
+        "fixture": true,
+        "name": "acme.adapters.jdbc:getCustomer",
+        "type": "adapter_service"
+      },
+      "references": [
+        {
+          "qualified_name": "acme.adapters.jdbc:conn",
+          "asset_type": "adapter_connection"
+        },
+        {
+          "qualified_name": "acme.core.docs:Customer",
+          "asset_type": "document",
+          "package": "AcmeCore"
+        }
+      ]
+    },
+    {
+      "qualified_name": "acme.adapters.jdbc:legacyInsert",
+      "asset_type": "adapter_service",
+      "checksum": "a-li-1",
+      "description": "To be removed in v2",
+      "raw": {
+        "fixture": true,
+        "name": "acme.adapters.jdbc:legacyInsert",
+        "type": "adapter_service"
+      }
+    }
+  ]
+}

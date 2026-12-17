@@ -13,6 +13,7 @@ import uvicorn
 from app.config import get_settings
 from app.main import create_app
 from app.portable.paths import resolve_paths
+from app.services.backup_service import apply_pending_restore
 
 
 def find_free_port(host: str, start: int, attempts: int = 100) -> int:
@@ -43,6 +44,7 @@ def main() -> int:
     setup_logging(paths.logs, settings.log_level)
     log = logging.getLogger("wm_explorer")
     try:
+        apply_pending_restore(paths)  # swap in a staged DB restore before the DB is opened
         port = find_free_port(settings.host, settings.port)
         app = create_app(paths)
         url = f"http://{settings.host}:{port}/"
