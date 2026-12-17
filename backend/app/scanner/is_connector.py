@@ -22,6 +22,7 @@ import base64
 import logging
 import re
 import ssl
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -333,6 +334,58 @@ class ISConnector:
         return await self._call(op_name, json_body=inputs or {})
 
     # -- diagnostics
+    _DIAG_HEADERS = ("content-type", "content-length", "server", "www-authenticate", "location", "allow")
+
+    @staticmethod
+    def _shape(data: Any, depth: int = 0) -> Any:
+        """Structure only (keys / types / lengths), never values: lets the real response shape be
+        learned without shipping server content."""
+        if isinstance(data, dict):
+            return {k: ISConnector._shape(v, depth + 1) if depth < 3 else type(v).__name__
+                    for k, v in list(data.items())[:40]}
+        if isinstance(data, list):
+            first = ISConnector._shape(data[0], depth + 1) if data and depth < 3 else None
+            return {"list_len": len(data), "first_item": first}
+        return type(data).__name__
+
+    async def diagnose(self, body_preview_chars: int = 600) -> list[dict[str, Any]]:
+        """Probe the read-only discovery endpoints once each (no retries) and record what the
+        server really answers: status, timing, a few safe headers, response structure and a short
+        body excerpt. Credentials are scrubbed. Only allow-listed GET operations are used."""
+        assert self._client is not None, "use 'async with ISConnector(...)'"
+        probes: list[tuple[str, str, dict[str, str] | None]] = [
+            ("swagger", "swagger", None),
+            ("list_packages", "list_packages", None),
+            ("list_packages_expand", "list_packages", {"expand": "true"}),
+            ("list_asset_types", "list_asset_types", None),
+        ]
+        out: list[dict[str, Any]] = []
+        for label, op_name, params in probes:
+            op = OPERATIONS[op_name]
+            path = _render(op)
+            self._check_allowed(op, path)
+            rec: dict[str, Any] = {"probe": label, "method": op.method, "path": path, "params": params}
+            started = time.monotonic()
+            try:
+                resp = await self._client.request(op.method, path, params=params)
+            except httpx.TimeoutException:
+                rec["error"] = f"timeout after {self.config.timeout_s:g}s"
+            except httpx.TransportError as exc:
+                rec["error"] = self._scrub(f"{type(exc).__name__}: {exc}")[:300]
+            else:
+                rec["status"] = resp.status_code
+                rec["headers"] = {k: self._scrub(v)[:200] for k, v in resp.headers.items()
+                                  if k.lower() in self._DIAG_HEADERS}
+                rec["body_bytes"] = len(resp.content)
+                try:
+                    rec["json_shape"] = self._shape(resp.json())
+                except ValueError:
+                    rec["json_shape"] = None
+                rec["body_preview"] = self._scrub(resp.text[:body_preview_chars])
+            rec["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+            out.append(rec)
+        return out
+
     async def test_connection(self) -> InstanceTestResult:
         version: str | None = None
         result = InstanceTestResult(ok=False)

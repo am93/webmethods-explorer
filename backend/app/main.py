@@ -8,7 +8,18 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import application, backups, dependencies, exports, instances, packages, scans, search, settings
+from app.api import (
+    application,
+    backups,
+    dependencies,
+    diagnostics,
+    exports,
+    instances,
+    packages,
+    scans,
+    search,
+    settings,
+)
 from app.api import assets as assets_api
 from app.database.database import create_db_engine, make_session_factory, run_migrations
 from app.portable.paths import AppPaths, resolve_paths, static_dir
@@ -41,7 +52,7 @@ def create_app(paths: AppPaths | None = None, static: Path | None = None) -> Fas
     app = FastAPI(title="webMethods Explorer", version=__version__, lifespan=lifespan)
     routers = (
         application, instances, packages, assets_api, search,
-        dependencies, exports, settings, backups, scans,
+        dependencies, exports, settings, backups, scans, diagnostics,
     )
     for module in routers:
         app.include_router(module.router)

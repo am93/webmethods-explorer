@@ -31,6 +31,10 @@ export function useDeleteInstance() {
   });
 }
 
+export function useDiagnostics() {
+  return useMutation({ mutationFn: (id: string) => instancesApi.diagnostics(id) });
+}
+
 export function useTestInstance() {
   return useMutation({ mutationFn: (id: string) => instancesApi.test(id) });
 }

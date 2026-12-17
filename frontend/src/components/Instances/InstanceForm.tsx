@@ -4,6 +4,7 @@ import { ApiError } from "../../api/http";
 import type { InstanceOut } from "../../api/managementTypes";
 import { useSaveInstance, useTestInstance } from "../../hooks/useInstances";
 import { Field, btn, btnPrimary, input } from "./Modal";
+import DiagnosticsPanel from "./DiagnosticsPanel";
 import { TestResultView } from "./TestResultView";
 import { draftFromInstance, emptyDraft, toPayload, validateDraft, type DraftErrors, type InstanceDraft } from "./validation";
 
@@ -138,6 +139,7 @@ export default function InstanceForm({ instance, onDone, onCancel }: { instance?
           <span className="ml-2 text-[11px] text-muted">Tests the saved settings.</span>
           {test.data && <TestResultView result={test.data} />}
           {test.error && <div role="alert" className="mt-2 text-xs text-red-400">Test failed: {(test.error as Error).message}</div>}
+          <DiagnosticsPanel instanceId={instance.id} />
         </div>
       )}
 

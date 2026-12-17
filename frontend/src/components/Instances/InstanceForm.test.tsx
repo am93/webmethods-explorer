@@ -130,3 +130,15 @@ test("package include/exclude patterns round-trip into scan_config and never lea
   expect(cleared).not.toHaveProperty("packages_include");
   expect(cleared).not.toHaveProperty("packages_exclude");
 });
+
+test("Save diagnostics shows the probe JSON with a review warning", async () => {
+  stubFetch((r) => {
+    if (r.path.endsWith("/diagnostics")) return { probes: [{ probe: "list_packages", status: 200 }] };
+    return {};
+  });
+  renderWithClient(<InstanceForm instance={instance} onDone={() => {}} onCancel={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: /Save diagnostics/ }));
+  const box = await screen.findByLabelText("Diagnostics JSON");
+  expect((box as HTMLTextAreaElement).value).toContain('"probe": "list_packages"');
+  expect(screen.getByText(/Review before sharing/)).toBeInTheDocument();
+});
