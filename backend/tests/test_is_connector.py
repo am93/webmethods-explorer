@@ -103,11 +103,19 @@ async def test_5xx_retry_then_success_with_backoff():
 
 
 async def test_5xx_exhausted():
-    async with make(lambda r: httpx.Response(500), max_retries=2) as c:
+    async with make(lambda r: httpx.Response(503), max_retries=2) as c:
         with pytest.raises(ISHTTPError) as ei:
             await c.list_packages()
         assert len(c.sleeps) == 2
-    assert ei.value.status_code == 500
+    assert ei.value.status_code == 503
+
+
+async def test_deterministic_500_is_not_retried():
+    async with make(lambda r: httpx.Response(500, text="Category or Type must be provided"), max_retries=3) as c:
+        with pytest.raises(ISHTTPError) as ei:
+            await c.list_assets({"package": "X"})
+        assert c.sleeps == []
+    assert "Category or Type must be provided" in str(ei.value)
 
 
 async def test_timeout_retried_then_raised():
@@ -189,7 +197,9 @@ async def test_allow_list_blocks_unknown_and_unsafe():
 
 async def test_all_registered_methods_are_read_only_verbs():
     assert {o.method for o in OPERATIONS.values()} <= {"GET", "POST"}
-    assert all(o.invoke for o in OPERATIONS.values() if o.method == "POST")
+    # POSTs are either gated service invokes or the one documented retrieval POST
+    # ("Retrieves all the assets in a package", IBM 11.1 Administrator API Operations).
+    assert all(o.invoke or o.name == "package_assets" for o in OPERATIONS.values() if o.method == "POST")
 
 
 async def test_invoke_when_enabled():

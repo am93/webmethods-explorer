@@ -159,6 +159,10 @@ OPERATIONS: dict[str, Operation] = {
         _op("get_package", "GET", "/admin/package/{package}", False),
         _op("list_asset_types", "GET", "/admin/assettype", False),
         _op("list_assets", "GET", "/admin/asset", False),
+        # Documented (IBM 11.1 "Administrator API Operations") as "Retrieves all the assets in a
+        # package". A POST that only retrieves; request body/response are UNVERIFIED (see
+        # docs/IS_API_VERIFICATION.md) - take them from the server's own Swagger document.
+        _op("package_assets", "POST", "/admin/package/{package}/asset", False),
         _op("list_nodes", "GET", "/admin/node", False),
         _op("package_dependent_assets", "GET", "/admin/package/{package}/dependent/asset", False),
         # Built-in service invokes. Service names appear in IBM 11.1 release notes /
@@ -178,6 +182,11 @@ OPERATIONS: dict[str, Operation] = {
 
 ALLOWED_METHODS = frozenset({"GET", "POST"})
 _PKG_RE = re.compile(r"^[A-Za-z0-9_.\-]+$")
+
+
+# Only transient statuses are retried; e.g. a 500 carrying a deterministic server-side validation
+# message ("Category or Type must be provided...") would just fail the same way again.
+_RETRYABLE_STATUS = frozenset({429, 502, 503, 504})
 
 
 def _render(op: Operation, **params: str) -> str:
@@ -286,7 +295,7 @@ class ISConnector:
                     raise ISAuthError(f"{op.name}: authentication failed (401)", status_code=401)
                 if code == 403:
                     raise ISPermissionError(f"{op.name}: permission denied (403)", status_code=403)
-                if code == 429 or code >= 500:
+                if code in _RETRYABLE_STATUS:
                     last = ISHTTPError(f"{op.name}: HTTP {code}{self._excerpt(resp)}", status_code=code)
                 elif code >= 400:
                     raise ISHTTPError(f"{op.name}: HTTP {code}{self._excerpt(resp)}", status_code=code)
@@ -327,6 +336,10 @@ class ISConnector:
     async def list_assets(self, params: dict[str, str] | None = None) -> ISResult:
         # Query params unknown (UNVERIFIED): caller-supplied pass-through.
         return await self._call("list_assets", params=params)
+
+    async def package_assets(self, name: str, body: dict[str, Any] | None = None) -> ISResult:
+        """POST /admin/package/{name}/asset - documented as retrieving a package's assets."""
+        return await self._call("package_assets", json_body=body or {}, package=name)
 
     async def list_nodes(self, params: dict[str, str] | None = None) -> ISResult:
         return await self._call("list_nodes", params=params)
@@ -410,24 +423,27 @@ class ISConnector:
         server really answers: status, timing, a few safe headers, response structure and a short
         body excerpt. Credentials are scrubbed. Only allow-listed GET operations are used."""
         assert self._client is not None, "use 'async with ISConnector(...)'"
-        probes: list[tuple[str, str, dict[str, str] | None]] = [
-            ("swagger", "swagger", None),
-            ("list_packages", "list_packages", None),
-            ("list_packages_expand", "list_packages", {"expand": "true"}),
-            ("list_asset_types", "list_asset_types", None),
+        queue: list[dict[str, Any]] = [
+            {"label": "swagger", "op": "swagger"},
+            {"label": "list_packages", "op": "list_packages"},
+            {"label": "list_packages_expand", "op": "list_packages", "params": {"expand": "true"}},
+            {"label": "list_asset_types", "op": "list_asset_types"},
         ]
         out: list[dict[str, Any]] = []
         first_pkg: str | None = None
-        queue = list(probes)
+        first_type: str | None = None
         while queue:
-            label, op_name, params = queue.pop(0)
+            pr = queue.pop(0)
+            label, op_name, params, body = pr["label"], pr["op"], pr.get("params"), pr.get("json")
             op = OPERATIONS[op_name]
-            path = _render(op, package=first_pkg) if op_name == "get_package" and first_pkg else _render(op)
+            path = _render(op, package=pr["package"]) if "package" in pr else _render(op)
             self._check_allowed(op, path)
             rec: dict[str, Any] = {"probe": label, "method": op.method, "path": path, "params": params}
+            if body is not None:
+                rec["request_json"] = body
             started = time.monotonic()
             try:
-                resp = await self._client.request(op.method, path, params=params)
+                resp = await self._client.request(op.method, path, params=params, json=body)
             except httpx.TimeoutException:
                 rec["error"] = f"timeout after {self.config.timeout_s:g}s"
             except httpx.TransportError as exc:
@@ -446,11 +462,28 @@ class ISConnector:
                 if label == "swagger":
                     rec["swagger_summary"] = self._swagger_summary(parsed)
                 if label == "list_packages" and parsed is not None and first_pkg is None:
-                    first_pkg = self._first_name(parsed)
-                    if first_pkg and _PKG_RE.match(first_pkg):
+                    name = self._first_name(parsed)
+                    if name and _PKG_RE.match(name):
+                        first_pkg = name
                         # Follow-up read-only probes against one real package.
-                        queue += [("list_assets_for_package", "list_assets", {"package": first_pkg}),
-                                  ("get_package", "get_package", None)]
+                        queue += [
+                            {"label": "get_package", "op": "get_package", "package": name},
+                            {"label": "package_assets_post_empty_body", "op": "package_assets",
+                             "package": name, "json": {}},
+                        ]
+                if label == "list_asset_types" and parsed is not None and first_type is None:
+                    first_type = self._first_name(parsed)
+                    if first_type:
+                        # The server says GET /admin/asset needs "Category or Type": find which
+                        # parameter names it accepts, with and without a package filter.
+                        queue += [
+                            {"label": "assets_by_type", "op": "list_assets", "params": {"type": first_type}},
+                            {"label": "assets_by_category", "op": "list_assets",
+                             "params": {"category": first_type}},
+                        ]
+                        if first_pkg:
+                            queue.append({"label": "assets_by_type_and_package", "op": "list_assets",
+                                          "params": {"type": first_type, "package": first_pkg}})
                 rec["body_preview"] = self._scrub(resp.text[:body_preview_chars])
             rec["elapsed_ms"] = int((time.monotonic() - started) * 1000)
             out.append(rec)

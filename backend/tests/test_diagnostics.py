@@ -26,8 +26,12 @@ def handler(request: httpx.Request) -> httpx.Response:
             },
             "definitions": {"AssetFilter": {"type": "object"}, "Other": {}},
         })
+    if p == "/admin/assettype":
+        return httpx.Response(200, json=["flow", "java"])
     if p == "/admin/asset" and request.url.params.get("package"):
-        return httpx.Response(500, text="boom " + SECRET)
+        return httpx.Response(500, text="Category or Type must be provided boom " + SECRET)
+    if p == "/admin/package/Acme/asset" and request.method == "POST":
+        return httpx.Response(400, text="filter required")
     raise httpx.ConnectError("boom " + SECRET)
 
 
@@ -51,11 +55,16 @@ def test_diagnostics_reports_shapes_and_never_leaks(paths, tmp_path):
     assert sw["paths"]["/admin/package/{packageName}/asset"]["post"]["parameters"][0]["name"] == "packageName"
     assert "AssetFilter" in sw["schemas"] and "Other" not in sw["schemas"]
     # follow-up probes use a real package name taken from the listing; server error text is captured
-    assert probes["list_assets_for_package"]["status"] == 500
-    assert SECRET not in probes["list_assets_for_package"]["body_preview"]
+    assert probes["package_assets_post_empty_body"]["status"] == 400
+    assert probes["package_assets_post_empty_body"]["request_json"] == {}
+    cand = probes["assets_by_type_and_package"]
+    assert cand["params"] == {"type": "flow", "package": "Acme"} and cand["status"] == 500
+    assert "Category or Type must be provided" in cand["body_preview"] and SECRET not in cand["body_preview"]
+    assert "assets_by_category" in probes
     assert probes["list_packages"]["json_shape"] == {"list_len": 2, "first_item": "str"}
     assert probes["list_packages_expand"]["json_shape"]["packages"]["list_len"] == 1
-    assert "error" in probes["list_asset_types"] and probes["list_asset_types"]["elapsed_ms"] >= 0
+    assert probes["list_asset_types"]["status"] == 200 and probes["list_asset_types"]["elapsed_ms"] >= 0
+    assert "error" in probes["assets_by_category"]  # unhandled path -> transport error is recorded
 
 
 async def test_http_error_message_includes_scrubbed_server_text():

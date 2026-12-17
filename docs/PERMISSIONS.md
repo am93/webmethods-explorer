@@ -23,3 +23,11 @@ any pub.art.* or other service not listed above.
 ## Secrets
 The password is held as a pydantic `SecretStr`, sent only in the Basic Authorization
 header, redacted from exception text, and never logged (logs contain method, path, status).
+
+## Update: findings from docs/IS_API_VERIFICATION.md (not yet confirmed on a live server)
+- Integration Server messages ISS.0030.0018E / ISS.0030.0019E suggest the read-only administrators group can
+  issue **GET only**, while **POST needs the full Administrators group**. The asset retrieval call
+  `POST /admin/package/{packageName}/asset` is a POST that only reads, so a least-privilege read-only account
+  will probably get **403** on it. This is an inference; confirm on a real server.
+- `GET /admin/swagger/integrationServer` is probably reachable without credentials (snippet-level evidence),
+  so the "connect" test step cannot prove credentials work; only `list_packages` does.

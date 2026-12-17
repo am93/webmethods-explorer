@@ -1,5 +1,7 @@
 # Integration Server 11.1 API notes
 
+> UPDATE 2026-12-17: see docs/IS_API_VERIFICATION.md - paths for package/asset/assettype/node/dependent-asset and `expand=true` are now VERIFIED against IBM 11.1 docs; `POST /admin/package/{p}/asset` IS documented ("Retrieves all the assets in a package") and is the correct asset listing; `GET /admin/asset` has undocumented params. Status columns below are older.
+
 Honesty statement: while building the connector, the IBM/Software AG documentation hosts
 could not be fetched (older `documentation.softwareag.com` pages returned 404,
 `docs.webmethods.io` did not resolve from the build environment). Only web-search result
@@ -41,3 +43,14 @@ docs/ARCHITECTURE.md plan or general knowledge.
 1. Fetch the real Swagger from an IS 11.1 and diff against `OPERATIONS`.
 2. Read each `pub.assets` page (Built-In Services Reference, 11.1) for inputs/outputs; mark VERIFIED with URL.
 3. Record the ACL/permissions observed with a least-privilege user in PERMISSIONS.md.
+
+## Observed on a real Integration Server 11.1 (reported by the user)
+- `GET /admin/asset?package=<name>` -> **HTTP 500**, body
+  `{"className":"com.softwareag.is.admin.AdminAPIException","message":"Category or Type must be provided to list Assets.", ...}`.
+  So `GET /admin/asset` requires a **category or type** filter (exact parameter names still to be confirmed from the
+  server's Swagger document / the diagnostics probes `assets_by_type`, `assets_by_category`,
+  `assets_by_type_and_package`).
+- `GET /admin/package` (names only) works; package names were returned.
+- Connector change: only 429/502/503/504 are retried; other 5xx carry deterministic server messages and fail fast.
+- `POST /admin/package/{p}/asset` is now a registered read-only operation ("Retrieves all the assets in a package",
+  IBM docs); body/response unverified. The diagnostics send an empty `{}` body once to learn what it requires.
