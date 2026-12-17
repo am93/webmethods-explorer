@@ -74,13 +74,26 @@ class AssetTypeRegistry:
 REGISTRY = AssetTypeRegistry()
 
 for _info in (
-    AssetTypeInfo("flow", "Flow service", ("flowService", "flow service")),
-    AssetTypeInfo("java", "Java service", ("javaService", "java service")),
-    AssetTypeInfo("adapter_service", "Adapter service", ("adapterService", "adapter service")),
-    AssetTypeInfo("document", "Document type", ("documentType", "record", "document type")),
+    # Spellings marked (real) were reported by GET /admin/assettype / package asset listings of a
+    # real IS 11.1; the rest are plausible guesses used by the bundled fixtures.
+    AssetTypeInfo("flow", "Flow service", ("flowService", "Flow Service")),  # (real) "Flow Service"
+    AssetTypeInfo("java", "Java service", ("javaService", "Java Service")),  # (real) "Java Service"
+    AssetTypeInfo("adapter_service", "Adapter service", ("adapterService", "Adapter Service")),  # (real)
+    AssetTypeInfo(
+        "document", "Document type",
+        ("documentType", "record", "Document Type",
+         # (real) document-type flavours; the exact flavour is kept in asset.subtype
+         "PUBLISHABLE_DOCUMENT_TYPE_ASSET", "NON_PUBLISHABLE_DOCUMENT_TYPE_ASSET",
+         "ANONYMOUS_DOCUMENT_ASSET", "RUNTIME_NOTIFICATION_DOCUMENT_TYPE_ASSET"),
+    ),
+    AssetTypeInfo("schema", "Schema", ("SCHEMA",)),  # (real)
     AssetTypeInfo("rest_descriptor", "REST API descriptor", ("restDescriptor", "restApiDescriptor")),
-    AssetTypeInfo("trigger", "Trigger", ("jmsTrigger", "brokerTrigger")),
-    AssetTypeInfo("adapter_connection", "Adapter connection", ("adapterConnection", "connection")),
+    AssetTypeInfo("trigger", "Trigger", ("jmsTrigger", "brokerTrigger", "JMS_TRIGGER")),  # (real) JMS_TRIGGER
+    AssetTypeInfo(
+        "adapter_connection", "Adapter connection",
+        ("adapterConnection", "connection", "Adapter Connection",  # (real)
+         "JDBC_ADAPTER_CONNECTION", "SAP_ADAPTER_CONNECTION", "MQ_ADAPTER_CONNECTION"),  # (real)
+    ),
     AssetTypeInfo("adapter_listener", "Adapter listener", ("adapterListener", "listener")),
     AssetTypeInfo("adapter_notification", "Adapter notification", ("adapterNotification",)),
 ):

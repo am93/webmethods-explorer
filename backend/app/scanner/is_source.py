@@ -5,8 +5,6 @@ Maps only what the connector exposes. All response interpretation lives in
 """
 from __future__ import annotations
 
-from typing import Any
-
 from app.scanner import is_parsing
 from app.scanner.asset_types import normalize_asset_type
 from app.scanner.inventory_source import (
@@ -32,7 +30,7 @@ def _wrap(exc: ISError) -> SourceError:
 
 
 class ISInventorySource:
-    evidence_source = "pub.assets:getPackageAssetsWithFilter"  # UNVERIFIED service name usage
+    evidence_source = "admin_api:package_asset"  # POST /admin/package/{p}/asset?includeDependency
 
     def __init__(
         self, config: ISConnectorConfig, connector: ISConnector | None = None, expand_packages: bool = False
@@ -69,21 +67,13 @@ class ISInventorySource:
     async def list_package_assets(
         self, package: str, known_unchanged: frozenset[AssetKey] = frozenset()
     ) -> list[RawAsset]:
-        # known_unchanged is ignored: the connector has no per-asset fetch that is verified,
-        # so the full listing is read and the scanner compares checksums itself.
-        data: Any
+        # known_unchanged is ignored: the listing is one call per package and the scanner compares
+        # checksums itself. VERIFIED against a real IS 11.1 (Swagger + live response):
+        # POST /admin/package/{package}/asset with {"includeDependency": true} returns
+        # {"assets": [{name, type, displayName, category, visible, deprecated, tag, references,
+        #              dependents, referencesError, dependentsError, ...}]}.
         try:
-            try:
-                # UNVERIFIED: service name is documented (11.1 release notes snippet) but its
-                # input names ("packageName") and response are guesses. Disabled by default.
-                data = (
-                    await self._connector.invoke_service(
-                        "pub.assets:getPackageAssetsWithFilter", {"packageName": package}
-                    )
-                ).data
-            except ISNotAllowedError:
-                # Fallback: GET /admin/asset?package=<p>  (UNVERIFIED path semantics/param name).
-                data = (await self._connector.list_assets({"package": package})).data
+            data = (await self._connector.package_assets(package, {"includeDependency": True})).data
         except ISError as exc:
             raise _wrap(exc) from None
         assets, warnings = is_parsing.parse_assets(data, package)

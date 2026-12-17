@@ -54,3 +54,20 @@ docs/ARCHITECTURE.md plan or general knowledge.
 - Connector change: only 429/502/503/504 are retried; other 5xx carry deterministic server messages and fail fast.
 - `POST /admin/package/{p}/asset` is now a registered read-only operation ("Retrieves all the assets in a package",
   IBM docs); body/response unverified. The diagnostics send an empty `{}` body once to learn what it requires.
+
+## VERIFIED on a live Integration Server 11.1 (diagnostics export + the server's own Swagger, 2026-12-17)
+| Call | Result |
+|---|---|
+| `GET /admin/package` | 200 `{"packages":[{"name","url"}]}` - 536 packages on the test server, ~125 ms, 41 KB |
+| `GET /admin/package?expand=true` | **timed out at 30 s** on that server -> never used by default |
+| `GET /admin/package/{p}` | 200 `{packageName, enabled:"true" (string), loadok, loaderr, version, description, listACL, ...}` |
+| `GET /admin/assettype` | 200 `{"assetTypes":[38 strings]}` e.g. "Flow Service", "Java Service", "Adapter Service", "Document Type", "NON_PUBLISHABLE_DOCUMENT_TYPE_ASSET", "SCHEMA", "JMS_TRIGGER", "JDBC_ADAPTER_CONNECTION" |
+| `POST /admin/package/{p}/asset` body `{}` | **201** `{"assets":[{name (fully qualified), type, displayName, category (SERVICE/DOCTYPE/OTHER), visible ("private"), favorite, deprecated, since, tag:[]}]}` |
+| same, with `{"includeDependency": true}` (Swagger `PackageAssetsIn`; also `assetType` array filter) | adds `references[]`, `dependents[]`, `referencesError`, `dependentsError` per asset (Swagger `AssetInfoOut`) |
+| `GET /admin/asset?package=X` | 500 "Category or Type must be provided to list Assets" |
+| `GET /admin/asset?type=Adapter Service` | 404 "There is no registered processor for type ..." (listed types are not all supported here) -> **not used** |
+| `GET /admin/asset?category=...` | 500 "There are no registered processors for category ..." -> not used |
+| `GET /admin/swagger/integrationServer` | 200, ~845 KB, ~1.9 s; OpenAPI 3 (`components.schemas`) |
+The scanner now uses `GET /admin/package` + `POST /admin/package/{p}/asset {"includeDependency": true}`.
+Observed key is `tag` (Swagger says `tags`); `visible` is a string ("private"), Swagger says boolean: the parser accepts both.
+Still unverified: paging (none documented; asset lists were small), `pub.assets` invokes (disabled), adapter (`pub.art`) listings.

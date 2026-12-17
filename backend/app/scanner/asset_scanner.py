@@ -20,7 +20,10 @@ def prepare_asset(ra: RawAsset, package: str) -> RawAsset:
     never compared with each other.
     """
     ra.package_name = package
+    original_type = ra.asset_type
     ra.asset_type = normalize_asset_type(ra.asset_type)
+    if ra.subtype is None and original_type and ra.asset_type != original_type:
+        ra.subtype = original_type  # keep the server's exact type string (e.g. a document-type flavour)
     for e in (*ra.references, *ra.dependents):
         if e.asset_type:
             e.asset_type = normalize_asset_type(e.asset_type)

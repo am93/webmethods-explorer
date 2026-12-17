@@ -34,7 +34,9 @@ PACKAGE_NAME_KEYS = ("name", "packageName", "package", "id")
 TYPE_LIST_KEYS = ("assetTypes", "assettypes", "types", "items", "result", "data")
 TYPE_NAME_KEYS = ("name", "type", "assetType", "id", "key")
 ASSET_LIST_KEYS = ("assets", "nodes", "items", "result", "data", "output")
-ASSET_NAME_KEYS = ("qualifiedName", "fullName", "assetName", "name", "id", "nsName")
+# VERIFIED against a real IS 11.1 (POST /admin/package/{p}/asset): "name" is the fully qualified
+# asset name (``folder.sub:name``); the other spellings are kept only for the bundled fixtures.
+ASSET_NAME_KEYS = ("name", "qualifiedName", "fullName", "assetName", "id", "nsName")
 ASSET_TYPE_KEYS = ("assetType", "type", "nodeType", "kind")
 REFERENCE_KEYS = ("references", "refs", "referencedAssets")
 DEPENDENT_KEYS = ("dependents", "dependentAssets", "usedBy")
@@ -124,6 +126,19 @@ def _entries(v: Any) -> list[RawEntry]:
     return out
 
 
+def _tags(v: Any) -> list[str] | None:
+    """Observed key is ``tag`` (a list); the Swagger schema says ``tags``. Accept both."""
+    if isinstance(v, list):
+        return [str(t) for t in v]
+    return None
+
+
+def _source_meta(item: dict[str, Any]) -> dict[str, Any] | None:
+    """Server-reported fields with no dedicated column, kept verbatim (``category`` e.g. SERVICE/DOCTYPE)."""
+    meta = {k: item[k] for k in ("category", "since", "favorite") if item.get(k) is not None}
+    return meta or None
+
+
 def parse_assets(data: Any, package: str) -> tuple[list[RawAsset], list[str]]:
     """Returns (assets, warnings). Items without a usable name are reported, not invented."""
     assets: list[RawAsset] = []
@@ -145,9 +160,11 @@ def parse_assets(data: Any, package: str) -> tuple[list[RawAsset], list[str]]:
                 subtype=_opt_str(_first(item, ("subtype", "subType"))),
                 display_name=_opt_str(_first(item, ("displayName", "label"))),
                 description=_opt_str(_first(item, ("description", "comment"))),
-                visibility=_opt_str(_first(item, ("visibility", "scope"))),
+                visibility=_opt_str(_first(item, ("visibility", "scope", "visible"))),
                 deprecated=_opt_bool(_first(item, ("deprecated", "isDeprecated"))),
                 version=_opt_str(_first(item, ("version",))),
+                tags=_tags(_first(item, ("tags", "tag"))),
+                source=_source_meta(item),
                 raw=item,
                 checksum=_opt_str(_first(item, CHECKSUM_VALUE_KEYS)),
                 references=_entries(_first(item, REFERENCE_KEYS)),
