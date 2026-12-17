@@ -246,6 +246,14 @@ class ISConnector:
                 text = text.replace(secret, "***")
         return text
 
+    def _excerpt(self, resp: httpx.Response, limit: int = 300) -> str:
+        """Short, scrubbed server error text (never includes request headers or credentials)."""
+        try:
+            text = " ".join(resp.text.split())[:limit]
+        except Exception:  # noqa: BLE001
+            return ""
+        return f" - {self._scrub(text)}" if text else ""
+
     # -- core
     def _check_allowed(self, op: Operation, path: str) -> None:
         if op.method not in ALLOWED_METHODS or OPERATIONS.get(op.name) is not op:
@@ -279,9 +287,9 @@ class ISConnector:
                 if code == 403:
                     raise ISPermissionError(f"{op.name}: permission denied (403)", status_code=403)
                 if code == 429 or code >= 500:
-                    last = ISHTTPError(f"{op.name}: HTTP {code}", status_code=code)
+                    last = ISHTTPError(f"{op.name}: HTTP {code}{self._excerpt(resp)}", status_code=code)
                 elif code >= 400:
-                    raise ISHTTPError(f"{op.name}: HTTP {code}", status_code=code)
+                    raise ISHTTPError(f"{op.name}: HTTP {code}{self._excerpt(resp)}", status_code=code)
                 else:
                     return resp
             if attempt < attempts - 1:
@@ -348,6 +356,55 @@ class ISConnector:
             return {"list_len": len(data), "first_item": first}
         return type(data).__name__
 
+    @staticmethod
+    def _swagger_summary(doc: Any) -> dict[str, Any] | None:
+        """Operations/parameters/body schemas of the asset/package/node endpoints in the server's own
+        Swagger/OpenAPI document, so the exact request format can be read from the real server."""
+        if not isinstance(doc, dict) or not isinstance(doc.get("paths"), dict):
+            return None
+        keys = ("asset", "package", "node")
+        paths: dict[str, Any] = {}
+        for path, item in doc["paths"].items():
+            if not any(k in path.lower() for k in keys) or not isinstance(item, dict):
+                continue
+            ops: dict[str, Any] = {}
+            for method, op in item.items():
+                if not isinstance(op, dict):
+                    continue
+                ops[method] = {
+                    "summary": str(op.get("summary", ""))[:200],
+                    "parameters": [
+                        {k: p.get(k) for k in ("name", "in", "required", "type", "schema") if k in p}
+                        for p in op.get("parameters", []) if isinstance(p, dict)
+                    ][:30],
+                    "requestBody": op.get("requestBody"),
+                    "responses": {c: (r.get("description", "")[:80] if isinstance(r, dict) else "")
+                                  for c, r in (op.get("responses") or {}).items()},
+                }
+            paths[path] = ops
+        defs = doc.get("definitions") or (doc.get("components") or {}).get("schemas") or {}
+        schemas = {n: d for n, d in defs.items() if any(k in n.lower() for k in ("asset", "filter"))}
+        return {"paths": paths, "schemas": dict(list(schemas.items())[:25])}
+
+    @staticmethod
+    def _first_name(data: Any) -> str | None:
+        if isinstance(data, str):
+            return data
+        if isinstance(data, list):
+            for item in data:
+                n = ISConnector._first_name(item)
+                if n:
+                    return n
+        if isinstance(data, dict):
+            for key in ("name", "packageName", "id"):
+                if isinstance(data.get(key), str):
+                    return data[key]
+            for v in data.values():
+                n = ISConnector._first_name(v)
+                if n:
+                    return n
+        return None
+
     async def diagnose(self, body_preview_chars: int = 600) -> list[dict[str, Any]]:
         """Probe the read-only discovery endpoints once each (no retries) and record what the
         server really answers: status, timing, a few safe headers, response structure and a short
@@ -360,9 +417,12 @@ class ISConnector:
             ("list_asset_types", "list_asset_types", None),
         ]
         out: list[dict[str, Any]] = []
-        for label, op_name, params in probes:
+        first_pkg: str | None = None
+        queue = list(probes)
+        while queue:
+            label, op_name, params = queue.pop(0)
             op = OPERATIONS[op_name]
-            path = _render(op)
+            path = _render(op, package=first_pkg) if op_name == "get_package" and first_pkg else _render(op)
             self._check_allowed(op, path)
             rec: dict[str, Any] = {"probe": label, "method": op.method, "path": path, "params": params}
             started = time.monotonic()
@@ -378,9 +438,19 @@ class ISConnector:
                                   if k.lower() in self._DIAG_HEADERS}
                 rec["body_bytes"] = len(resp.content)
                 try:
-                    rec["json_shape"] = self._shape(resp.json())
+                    parsed = resp.json()
+                    rec["json_shape"] = self._shape(parsed)
                 except ValueError:
+                    parsed = None
                     rec["json_shape"] = None
+                if label == "swagger":
+                    rec["swagger_summary"] = self._swagger_summary(parsed)
+                if label == "list_packages" and parsed is not None and first_pkg is None:
+                    first_pkg = self._first_name(parsed)
+                    if first_pkg and _PKG_RE.match(first_pkg):
+                        # Follow-up read-only probes against one real package.
+                        queue += [("list_assets_for_package", "list_assets", {"package": first_pkg}),
+                                  ("get_package", "get_package", None)]
                 rec["body_preview"] = self._scrub(resp.text[:body_preview_chars])
             rec["elapsed_ms"] = int((time.monotonic() - started) * 1000)
             out.append(rec)
