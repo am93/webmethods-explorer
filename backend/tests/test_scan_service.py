@@ -314,3 +314,54 @@ async def test_late_package_resolves_earlier_unresolved(sf, fixdir):
         assert unresolved == 0
         charge = s.scalar(select(Asset.id).where(Asset.qualified_name == "acme.legacy.billing:charge"))
         assert s.scalar(select(func.count()).select_from(Dependency).where(Dependency.target_asset_id == charge)) == 1
+
+
+async def test_listing_activity_is_persisted_and_listing_times_out(tmp_path):
+    """A stalled server must show what the scan is waiting on, then fail fast with an error."""
+    import asyncio
+
+    from sqlalchemy import select
+
+    from app.database.models import Scan, ScanError
+
+    class Stalled:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def list_packages(self):
+            await asyncio.sleep(30)
+
+    from app.database.database import create_db_engine, make_session_factory, run_migrations
+    from app.database.models import IntegrationServerInstance
+    from app.services.scan_service import ScanManager
+
+    engine = create_db_engine(tmp_path / "t.db")
+    run_migrations(engine)
+    sf = make_session_factory(engine)
+    with sf() as s:
+        inst = IntegrationServerInstance(
+            name="x", host="h", port=1, protocol="http", username="u",
+            scan_config={"listing_timeout_s": 0.2, "retries": 0},
+        )
+        s.add(inst)
+        s.commit()
+        iid = inst.id
+    mgr = ScanManager(sf, lambda _i: Stalled())
+    sid = await mgr.start(iid, "full")
+    seen_activity = None
+    for _ in range(100):
+        await asyncio.sleep(0.02)
+        with sf() as s:
+            scan = s.get(Scan, sid)
+            if scan.status == "running" and (scan.progress or {}).get("activity"):
+                seen_activity = scan.progress["activity"]
+            if scan.status not in ("queued", "running"):
+                break
+    assert seen_activity and seen_activity.startswith("list_packages")
+    with sf() as s:
+        assert s.get(Scan, sid).status == "failed"
+        err = s.scalars(select(ScanError).where(ScanError.scan_id == sid)).first()
+        assert err is not None and err.category == "timeout"

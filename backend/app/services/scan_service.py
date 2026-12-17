@@ -445,6 +445,7 @@ class _Run:
     packages_done: int = 0
     current_package: str | None = None
     phase: str = "queued"
+    activity: str | None = None
     failures: int = 0
     successes: int = 0
     seen: set[tuple[str, str, str]] = field(default_factory=set)
@@ -454,7 +455,8 @@ class _Run:
     @property
     def progress(self) -> dict[str, Any]:
         return {"phase": self.phase, "packages_total": self.packages_total,
-                "packages_done": self.packages_done, "current_package": self.current_package}  # fmt: skip
+                "packages_done": self.packages_done, "current_package": self.current_package,
+                "activity": self.activity}  # fmt: skip
 
 
 def _category(exc: BaseException) -> str:
@@ -546,9 +548,14 @@ class ScanManager:
         cfg = run.instance.scan_config or {}
         attempts = int(cfg.get("retries", 2)) + 1
         timeout = float(cfg.get("call_timeout_s", 600))
+        if label in ("list_packages", "list_asset_types"):
+            # Listing is a single small call: fail fast on a stalled server instead of waiting minutes.
+            timeout = min(timeout, float(cfg.get("listing_timeout_s", 120)))
         for i in range(attempts):
             if run.cancel.is_set():
                 raise asyncio.CancelledError  # caught as cooperative cancel by callers
+            run.activity = f"{label} (attempt {i + 1}/{attempts})"
+            await self._persist_activity(run)
             try:
                 return await asyncio.wait_for(call(), timeout)
             except asyncio.CancelledError:
@@ -556,6 +563,8 @@ class ScanManager:
             except Exception as exc:
                 if i == attempts - 1 or not _retryable(exc):
                     raise
+                run.activity = f"{label} failed ({type(exc).__name__}); retrying"
+                await self._persist_activity(run)
                 log.warning("scan %s: %s failed (%s); retry %d", run.scan_id, label, exc, i + 1)
                 await asyncio.sleep(self.backoff_s * (2**i))
         raise AssertionError("unreachable")
@@ -593,6 +602,12 @@ class ScanManager:
             self._by_scan.pop(run.scan_id, None)
             self.cache.invalidate_instance(iid)
 
+    async def _persist_activity(self, run: _Run) -> None:
+        try:
+            await self._persist_state(run)
+        except Exception:  # noqa: BLE001 - progress reporting must never fail a scan
+            log.debug("could not persist scan activity", exc_info=True)
+
     async def _persist_state(self, run: _Run) -> None:
         async with run.db_lock:
             await self._db(_write_scan, self.sf, run.scan_id, run.counters, progress=run.progress)
@@ -605,6 +620,7 @@ class ScanManager:
         try:
             async with source:
                 run.phase = "listing"
+                await self._persist_activity(run)
                 packages = await guard(source.list_packages, "list_packages")
                 try:
                     types = await self.cache.get_or_load(
@@ -619,6 +635,7 @@ class ScanManager:
                         raise SourceError(f"package {run.package!r} not reported by the server", retryable=False)
                 run.packages_total = len(packages)
                 run.phase = "scanning"
+                run.activity = None
                 await self._persist_state(run)
                 sem = asyncio.Semaphore(max(1, min(16, int(cfg.get("concurrency", 4)))))
                 await asyncio.gather(*(self._scan_package(run, source, p, sem) for p in packages))

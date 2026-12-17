@@ -41,7 +41,7 @@ function ScanDetail({ scan }: { scan: ScanOut }) {
             <div className="h-full bg-accent transition-all" style={{ width: `${pct}%` }} />
           </div>
           <div className="mt-1 text-[11px] text-muted">
-            {p ? `${p.phase}: ${p.packages_done}/${p.packages_total} packages${p.current_package ? ` (${p.current_package})` : ""}` : "Waiting to start…"}
+            {p ? `${p.phase}: ${p.packages_done}/${p.packages_total} packages${p.current_package ? ` (${p.current_package})` : ""}${p.activity ? ` · ${p.activity}` : ""}` : "Waiting to start…"}
           </div>
         </div>
       )}
