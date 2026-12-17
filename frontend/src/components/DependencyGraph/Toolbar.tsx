@@ -80,7 +80,7 @@ export default function Toolbar(p: ToolbarProps) {
           <Group title="Asset type" options={ASSET_TYPES} selected={p.filters.asset_types} label={(v) => ASSET_TYPE_LABEL[v]} onChange={(v) => set("asset_types", v)} />
           <Group title="Package" options={p.packages} selected={p.filters.packages} onChange={(v) => set("packages", v)} />
           <Group title="Relationship" options={RELATIONSHIP_TYPES} selected={p.filters.relationship_types} onChange={(v) => set("relationship_types", v)} />
-          <Group title="Evidence" options={["references_api", "static", "name_match"]} selected={p.filters.discovery_methods} onChange={(v) => set("discovery_methods", v)} />
+          <Group title="Evidence" options={["server_reported", "static", "inferred"]} selected={p.filters.discovery_methods} onChange={(v) => set("discovery_methods", v)} />
           <Group title="Confidence" options={CONFIDENCES} selected={p.filters.confidences} onChange={(v) => set("confidences", v)} />
           <Group title="Resolution" options={RESOLUTIONS} selected={p.filters.resolution_statuses} onChange={(v) => set("resolution_statuses", v)} />
           <button className="self-end text-xs text-accent hover:underline" onClick={() => p.onFilters({})}>Clear filters</button>

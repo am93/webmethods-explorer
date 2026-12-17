@@ -129,7 +129,7 @@ function Details({ asset }: { asset: AssetDetail }) {
         <Field label="Version">{asset.version ?? "-"}</Field>
         <Field label="Visibility">{asset.visibility ?? "-"}</Field>
         <Field label="Tags">
-          {asset.tags.length ? <span className="flex flex-wrap gap-1">{asset.tags.map((t) => <span key={t} className="rounded bg-line px-1.5 text-[11px]">{t}</span>)}</span> : "-"}
+          {asset.tags?.length ? <span className="flex flex-wrap gap-1">{asset.tags!.map((t) => <span key={t} className="rounded bg-line px-1.5 text-[11px]">{t}</span>)}</span> : "-"}
         </Field>
         <Field label="Last scanned">{fmt(asset.last_scanned_at)}</Field>
         <Field label="Last modified">{fmt(asset.last_modified_at)}</Field>

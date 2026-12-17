@@ -34,7 +34,7 @@ export interface GraphNode {
   expandable: boolean;
   expanded: boolean;
   extraction_status?: "ok" | "partial" | "error";
-  coverage?: number;
+  coverage?: number | null;
 }
 
 export interface GraphEdge {

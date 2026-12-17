@@ -18,7 +18,7 @@ export const GraphActionsContext = createContext<GraphActions>({ togglePackage: 
 
 export const ASSET_ICON: Record<string, LucideIcon> = {
   flow: GitBranch, java: Coffee, adapter_service: Plug, adapter_notification: Bell,
-  document_type: FileText, rest_descriptor: Waypoints, schema: Braces, trigger: Zap, other: Box,
+  document: FileText, adapter_connection: Plug, adapter_listener: Bell, rest_descriptor: Waypoints, schema: Braces, trigger: Zap, other: Box,
 };
 export const assetIcon = (t?: string): LucideIcon => ASSET_ICON[t ?? "other"] ?? FileJson;
 
@@ -71,7 +71,7 @@ export const PackageNode = memo(function PackageNode({ data }: NodeProps<FlowNod
           </button>
         )}
       </div>
-      {node.coverage !== undefined && <div className="mt-1.5"><CoverageBar value={node.coverage} /></div>}
+      {node.coverage != null && <div className="mt-1.5"><CoverageBar value={node.coverage} /></div>}
     </div>
   );
 });

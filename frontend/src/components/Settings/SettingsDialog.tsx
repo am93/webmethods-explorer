@@ -15,8 +15,8 @@ function ScheduleForm({ initial }: { initial: Sched }) {
   const save = useSaveSettings();
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!Number.isInteger(s.interval_minutes) || s.interval_minutes < 1) {
-      setErr("Interval must be a whole number of minutes (1 or more)");
+    if (!Number.isInteger(s.interval_minutes) || s.interval_minutes < 5 || s.interval_minutes > 525600) {
+      setErr("Interval must be a whole number of minutes (5 to 525600)");
       return;
     }
     setErr(null);
@@ -30,7 +30,7 @@ function ScheduleForm({ initial }: { initial: Sched }) {
       <div className="flex gap-3">
         <label className="text-xs text-muted">
           <span className="mb-1 block">Interval (minutes)</span>
-          <input className={`${input} w-32`} type="number" min={1} value={Number.isFinite(s.interval_minutes) ? s.interval_minutes : ""} onChange={(e) => setS({ ...s, interval_minutes: e.target.valueAsNumber })} />
+          <input className={`${input} w-32`} type="number" min={5} max={525600} value={Number.isFinite(s.interval_minutes) ? s.interval_minutes : ""} onChange={(e) => setS({ ...s, interval_minutes: e.target.valueAsNumber })} />
         </label>
         <label className="text-xs text-muted">
           <span className="mb-1 block">Scan type</span>

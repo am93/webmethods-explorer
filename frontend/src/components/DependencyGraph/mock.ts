@@ -20,7 +20,7 @@ export const MOCK_PACKAGES: GraphNode[] = [
 export const MOCK_ASSETS: GraphNode[] = [
   asset("OrderMgmt", "processOrder", "flow"),
   asset("OrderMgmt", "validateOrder", "java"),
-  asset("OrderMgmt", "OrderDoc", "document_type"),
+  asset("OrderMgmt", "OrderDoc", "document"),
   asset("OrderMgmt", "onOrderCreated", "trigger"),
   asset("CustomerAPI", "getCustomer", "rest_descriptor"),
   asset("CustomerAPI", "CustomerSchema", "schema"),

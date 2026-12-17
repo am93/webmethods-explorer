@@ -61,9 +61,9 @@ export interface AssetOut {
   display_name: string | null;
   description: string | null;
   visibility: string | null;
-  deprecated: boolean;
+  deprecated: boolean | null;
   version: string | null;
-  tags: string[];
+  tags: string[] | null;
   checksum: string | null;
   first_discovered_at: string | null;
   last_scanned_at: string | null;

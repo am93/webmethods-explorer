@@ -259,7 +259,7 @@ function PackageTree({ instanceId }: { instanceId: string }) {
                 {row.loading && <Loader2 size={12} className="animate-spin text-muted" aria-label="Loading" />}
                 {row.error && <span title={row.error} className="text-red-400"><AlertTriangle size={12} aria-label={`Error: ${row.error}`} /></span>}
                 {ind && <span role="img" aria-label={ind.label} title={ind.label} className={`ml-auto h-2 w-2 shrink-0 rounded-full ${ind.cls}`} />}
-                {row.pkgInfo && !row.pkgInfo.enabled && <span className="text-[10px] uppercase text-muted">disabled</span>}
+                {row.pkgInfo && row.pkgInfo.enabled === false && <span className="text-[10px] uppercase text-muted">disabled</span>}
               </div>
             );
           })}

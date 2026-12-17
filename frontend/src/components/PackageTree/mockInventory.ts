@@ -30,8 +30,8 @@ export const MOCK_ASSETS: AssetOut[] = [
   mk("OrderPkg", "orders.api", "createOrder", "flow", { tags: ["public", "rest"] }),
   mk("OrderPkg", "orders.api", "cancelOrder", "flow"),
   mk("OrderPkg", "orders.api", "legacySubmit", "flow", { deprecated: true }),
-  mk("OrderPkg", "orders.docs", "Order", "document_type"),
-  mk("OrderPkg", "orders.docs", "OrderLine", "document_type"),
+  mk("OrderPkg", "orders.docs", "Order", "document"),
+  mk("OrderPkg", "orders.docs", "OrderLine", "document"),
   mk("OrderPkg", "orders.triggers", "onOrderCreated", "trigger"),
   mk("OrderPkg", "orders.util", "calcTotals", "java_service", {
     extraction_status: "partial", references_error: "pub.assets:getPackageAssets timed out", dependents_error: null,
@@ -39,7 +39,7 @@ export const MOCK_ASSETS: AssetOut[] = [
   mk("OrderPkg", "", "rootService", "flow"),
   mk("CommonPkg", "common.util", "logEvent", "flow"),
   mk("CommonPkg", "common.util", "formatDate", "java_service"),
-  mk("CommonPkg", "common.docs", "Envelope", "document_type"),
+  mk("CommonPkg", "common.docs", "Envelope", "document"),
   mk("DbAdapterPkg", "db.connections", "orderDb", "adapter_connection"),
   mk("DbAdapterPkg", "db.services", "insertOrder", "adapter_service", {
     extraction_status: "error", extraction_error: "Could not parse node.ndf: unexpected EOF",

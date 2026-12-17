@@ -29,12 +29,12 @@ export function edgeStyle(e: GraphEdge, opts: { dim?: boolean; hot?: boolean; se
 }
 
 export const ASSET_TYPES = [
-  "flow", "java", "adapter_service", "adapter_notification", "document_type",
+  "flow", "java", "adapter_service", "adapter_notification", "adapter_connection", "adapter_listener", "document",
   "rest_descriptor", "schema", "trigger", "other",
 ] as const;
 export const ASSET_TYPE_LABEL: Record<string, string> = {
   flow: "Flow service", java: "Java service", adapter_service: "Adapter service",
-  adapter_notification: "Adapter notification", document_type: "Document type",
+  adapter_notification: "Adapter notification", adapter_connection: "Adapter connection", adapter_listener: "Adapter listener", document: "Document type",
   rest_descriptor: "REST descriptor", schema: "Schema", trigger: "Trigger", other: "Other",
 };
 export const RELATIONSHIP_TYPES = ["references", "package_dependency", "invokes", "uses_document"];

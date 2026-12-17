@@ -66,7 +66,7 @@ export function validateDraft(d: InstanceDraft, ctx: { editing: boolean }): Draf
   if (!ctx.editing && !d.password && !d.credentialEnv.trim()) e.password = "Password is required (or set a credential environment variable)";
   if (d.credentialEnv.trim() && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(d.credentialEnv.trim())) e.credentialEnv = "Not a valid environment variable name";
   const t = Number(d.timeoutS);
-  if (!isInt(d.timeoutS) || t < 1 || t > 3600) e.timeoutS = "Timeout must be 1-3600 seconds";
+  if (!isInt(d.timeoutS) || t < 1 || t > 600) e.timeoutS = "Timeout must be 1-600 seconds";
   return e;
 }
 

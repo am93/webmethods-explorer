@@ -75,3 +75,11 @@ test("dependency fetch failure is surfaced", async () => {
   mount();
   expect(await screen.findByText(/Failed to load dependencies/)).toBeInTheDocument();
 });
+
+test("renders an asset whose nullable fields are null (as from a real scan)", async () => {
+  stub({ ...base, tags: null, deprecated: null, description: null, version: null, checksum: null },
+    { items: [], truncated: false }, { items: [], truncated: false });
+  selectionStore.focusAsset("a1");
+  mount();
+  expect(await screen.findByText("ns:thing")).toBeInTheDocument();
+});
