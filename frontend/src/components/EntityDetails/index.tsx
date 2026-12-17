@@ -1,0 +1,156 @@
+import { useState, type ReactNode } from "react";
+import { AlertTriangle } from "lucide-react";
+import type { AssetDetail, Confidence, DependencyOut } from "../../api/inventoryTypes";
+import { useAsset, useAssetDependencies } from "../../hooks/useInventory";
+import { selectionStore, useSelection } from "../../stores/selectionStore";
+import { AssetTypeIcon, ExtractionBadge } from "../PackageTree/assetIcon";
+
+const CONFIDENCE: Record<Confidence, { label: string; cls: string; hint: string }> = {
+  server_reported: { label: "server reported", cls: "border-emerald-700/60 text-emerald-400", hint: "Reported by the Integration Server" },
+  static: { label: "static", cls: "border-sky-700/60 text-sky-400", hint: "Found by static analysis of asset definitions" },
+  inferred: { label: "inferred", cls: "border-dashed border-amber-600/70 text-amber-400", hint: "Inferred heuristically - not confirmed" },
+  unresolved: { label: "unresolved", cls: "border-red-700/60 text-red-400", hint: "Target could not be resolved to a known asset" },
+};
+
+export function ConfidenceBadge({ confidence }: { confidence: Confidence }) {
+  const c = CONFIDENCE[confidence];
+  return <span title={c.hint} className={`shrink-0 rounded border px-1 text-[10px] uppercase tracking-wide ${c.cls}`}>{c.label}</span>;
+}
+
+function fmt(ts: string | null) {
+  if (!ts) return "never";
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime()) ? ts : d.toLocaleString();
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <>
+      <dt className="text-muted">{label}</dt>
+      <dd className="min-w-0 break-words">{children}</dd>
+    </>
+  );
+}
+
+function ErrorBanner({ title, message }: { title: string; message: string }) {
+  return (
+    <div role="alert" className="flex gap-2 rounded border border-red-800/60 bg-red-950/30 p-2 text-xs text-red-300">
+      <AlertTriangle size={14} className="mt-0.5 shrink-0" aria-hidden />
+      <div className="min-w-0"><div className="font-medium">{title}</div><div className="break-words font-mono text-[11px]">{message}</div></div>
+    </div>
+  );
+}
+
+/** Resolves an asset id to a clickable name (cached by react-query). */
+function AssetLink({ id }: { id: string }) {
+  const { data, isError } = useAsset(id);
+  return (
+    <button onClick={() => selectionStore.focusAsset(id)} className="flex min-w-0 flex-1 items-center gap-1.5 text-left hover:text-accent" title={data?.qualified_name ?? id}>
+      <AssetTypeIcon type={data?.asset_type} />
+      <span className="truncate">{data ? data.name : isError ? id : "…"}</span>
+      {data && <span className="truncate font-mono text-[11px] text-muted">{data.package_name}</span>}
+    </button>
+  );
+}
+
+const PAGE = 50;
+
+function DependencyList({
+  title, direction, assetId, incompleteReason,
+}: { title: string; direction: "outgoing" | "incoming"; assetId: string; incompleteReason: string | null }) {
+  const { data, isLoading, error } = useAssetDependencies(assetId, direction);
+  const [limit, setLimit] = useState(PAGE);
+  const heading = `${title}${data ? ` (${data.items.length}${data.truncated ? "+" : ""})` : ""}`;
+  return (
+    <section aria-label={title} className="flex flex-col gap-1.5">
+      <h3 className="text-xs font-medium uppercase tracking-wider text-muted">{heading}</h3>
+      {incompleteReason && <ErrorBanner title="List may be incomplete" message={incompleteReason} />}
+      {isLoading && <div className="text-xs text-muted">Loading…</div>}
+      {error && <ErrorBanner title={`Failed to load ${title.toLowerCase()}`} message={(error as Error).message} />}
+      {data && data.items.length === 0 && (
+        <div className="text-xs text-muted">
+          {incompleteReason ? "None recorded, but the list is incomplete - absence is not evidence." : "None recorded."}
+        </div>
+      )}
+      {data && (
+        <ul className="flex flex-col">
+          {data.items.slice(0, limit).map((d) => <DependencyRow key={d.id} dep={d} direction={direction} />)}
+        </ul>
+      )}
+      {data && data.items.length > limit && (
+        <button className="self-start text-xs text-accent hover:underline" onClick={() => setLimit((l) => l + PAGE)}>Show more</button>
+      )}
+      {data?.truncated && <div className="text-xs text-amber-400">Result truncated by the server; not all relationships are shown.</div>}
+    </section>
+  );
+}
+
+function DependencyRow({ dep, direction }: { dep: DependencyOut; direction: "outgoing" | "incoming" }) {
+  const otherId = direction === "outgoing" ? dep.target_asset_id : dep.source_asset_id;
+  return (
+    <li className="flex items-center gap-2 border-b border-line/50 py-1 text-[13px]">
+      {otherId ? (
+        <AssetLink id={otherId} />
+      ) : (
+        <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-muted" title={dep.target_ref ?? undefined}>
+          {dep.target_ref ?? "unknown target"}
+        </span>
+      )}
+      <span className="shrink-0 text-[11px] text-muted">{dep.relationship_type}</span>
+      <ConfidenceBadge confidence={dep.confidence} />
+      {dep.resolution_status === "error" && <span className="text-[10px] uppercase text-red-400" title="Resolution failed">error</span>}
+    </li>
+  );
+}
+
+function Details({ asset }: { asset: AssetDetail }) {
+  return (
+    <div className="flex flex-col gap-4 p-3 text-sm">
+      <header>
+        <div className="flex items-center gap-2">
+          <AssetTypeIcon type={asset.asset_type} size={16} />
+          <h2 className={`min-w-0 break-words text-base font-semibold ${asset.deprecated ? "line-through opacity-70" : ""}`}>{asset.display_name || asset.name}</h2>
+        </div>
+        <div className="mt-1 break-all font-mono text-[11px] text-muted">{asset.qualified_name}</div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          <span className="rounded border border-line px-1 text-[10px] uppercase tracking-wide text-muted">{asset.asset_type}{asset.subtype ? ` / ${asset.subtype}` : ""}</span>
+          <ExtractionBadge status={asset.extraction_status} />
+          {asset.deprecated && <span className="rounded border border-amber-700/60 px-1 text-[10px] uppercase text-amber-400">deprecated</span>}
+        </div>
+      </header>
+
+      {asset.extraction_error && <ErrorBanner title="Extraction error" message={asset.extraction_error} />}
+
+      {asset.description && <p className="text-[13px] text-ink/90">{asset.description}</p>}
+
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+        <Field label="Package">{asset.package_name}</Field>
+        <Field label="Namespace"><span className="font-mono">{asset.namespace_path || "(root)"}</span></Field>
+        <Field label="Version">{asset.version ?? "-"}</Field>
+        <Field label="Visibility">{asset.visibility ?? "-"}</Field>
+        <Field label="Tags">
+          {asset.tags.length ? <span className="flex flex-wrap gap-1">{asset.tags.map((t) => <span key={t} className="rounded bg-line px-1.5 text-[11px]">{t}</span>)}</span> : "-"}
+        </Field>
+        <Field label="Last scanned">{fmt(asset.last_scanned_at)}</Field>
+        <Field label="Last modified">{fmt(asset.last_modified_at)}</Field>
+        <Field label="Checksum"><span className="font-mono text-[11px]">{asset.checksum ?? "-"}</span></Field>
+      </dl>
+
+      <DependencyList title="Dependencies" direction="outgoing" assetId={asset.id} incompleteReason={asset.references_error} />
+      <DependencyList title="Dependents" direction="incoming" assetId={asset.id} incompleteReason={asset.dependents_error} />
+
+      <button onClick={() => selectionStore.requestAddToGraph([asset.id])} className="self-start rounded border border-line px-2 py-1 text-xs hover:border-accent hover:text-accent">
+        Add to graph
+      </button>
+    </div>
+  );
+}
+
+export default function EntityDetails() {
+  const id = useSelection((s) => s.activeAssetId);
+  const { data, isLoading, error } = useAsset(id);
+  if (!id) return <div className="p-4 text-sm text-muted">Select an asset to see its details and direct dependencies.</div>;
+  if (isLoading) return <div className="p-4 text-xs text-muted">Loading…</div>;
+  if (error || !data) return <div className="p-3"><ErrorBanner title="Could not load asset" message={(error as Error | null)?.message ?? "Unknown error"} /></div>;
+  return <Details key={data.id} asset={data} />;
+}

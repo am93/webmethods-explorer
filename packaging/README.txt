@@ -1,0 +1,55 @@
+webMethods Explorer (portable)
+==============================
+
+A local, read-only explorer for webMethods Integration Server packages,
+services and their dependencies. Everything runs on your machine; no
+installer, no admin rights, no cloud service.
+
+Start
+-----
+  Windows:  double-click WebMethodsExplorer.exe (or run it from a terminal)
+  Linux:    ./WebMethodsExplorer           (chmod +x if your unzip tool dropped the bit)
+
+A console window shows "webMethods Explorer running at http://127.0.0.1:<port>/"
+and your browser opens that address. The first free port from 8000 upwards is used.
+Quit with Ctrl+C (or close the console window).
+
+The server only listens on 127.0.0.1. Windows Firewall may ask about network
+access the first time; "Cancel"/"Deny" is fine, it is not needed.
+
+Folders (next to the executable)
+--------------------------------
+  config/   instances.example.yaml - template for your Integration Server settings
+  data/     webmethods_explorer.db - the scan database (SQLite)
+  logs/     explorer.log (rotating)
+  backups/  database backups
+
+Do not move the executable away from its _internal folder; keep them together.
+
+Settings (environment variables)
+--------------------------------
+  WM_EXPLORER_HOME          use a different folder for config/data/logs/backups
+  WM_EXPLORER_PORT          first port to try (default 8000)
+  WM_EXPLORER_HOST          bind address (default 127.0.0.1)
+  WM_EXPLORER_OPEN_BROWSER  true/false (default true)
+  WM_EXPLORER_LOG_LEVEL     INFO, DEBUG, ...
+
+Upgrading
+---------
+1. Quit the running app.
+2. Back up the whole folder (or at least data/ and config/).
+3. Unzip the new release over the old folder, or extract it elsewhere and copy
+   your config/, data/, logs/ and backups/ folders into it.
+   Replace the executable and the _internal folder; keep everything else.
+4. Start it. Database migrations run automatically on startup.
+   Downgrading to an older version after a newer one has migrated the database
+   is not supported; restore a backup instead.
+
+Linux note
+----------
+The Linux build is produced on a recent Ubuntu runner and needs a glibc at least
+as new as that system's. It will not run on older distributions or on musl-based
+ones (e.g. Alpine). If it does not start, run it from source instead (see the
+project documentation).
+
+Support / source: see the project repository.

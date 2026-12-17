@@ -1,0 +1,487 @@
+"""Backend graph construction: bounded BFS over the dependency table.
+
+Direction convention: edges point CONSUMER -> DEPENDENCY. "outgoing" from X
+follows what X uses; "incoming" follows what uses X.
+"""
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
+
+from sqlalchemy import Select, case, func, or_, select
+from sqlalchemy.orm import Session, aliased
+
+from app.database.models import Asset, Dependency, Package
+from app.dependencies.resolver import CONFIDENCE_RANK, coverage_by_package
+from app.dependencies.schemas import (
+    GraphEdge,
+    GraphFilters,
+    GraphNode,
+    GraphRequest,
+    GraphResponse,
+    GraphStats,
+)
+
+CHUNK = 500
+EXPANSION_ROW_CAP = 20000
+STATUS_RANK = {"resolved": 0, "unresolved": 1, "error": 2}
+
+
+def unresolved_node_id(target_ref: str | None) -> str:
+    return "unres:" + hashlib.sha1((target_ref or "").encode()).hexdigest()[:16]  # noqa: S324
+
+
+def weakest_confidence(a: str, b: str) -> str:
+    """Weakest wins; an aggregate is never stronger than its weakest member."""
+    return a if CONFIDENCE_RANK.get(a, 9) >= CONFIDENCE_RANK.get(b, 9) else b
+
+
+def _chunks(items: list[str]) -> Iterator[list[str]]:
+    for i in range(0, len(items), CHUNK):
+        yield items[i : i + CHUNK]
+
+
+@dataclass
+class _Edge:
+    id: str
+    source: str
+    target: str
+    relationship_type: str
+    confidence: str
+    resolution_status: str
+    methods: set[str] = field(default_factory=set)
+    count: int = 0
+    has_error: bool = False
+
+
+class _Acc:
+    def __init__(self, max_nodes: int):
+        self.max_nodes = max_nodes
+        self.nodes: dict[str, GraphNode] = {}
+        self.edges: dict[str, _Edge] = {}
+        self.truncated = False
+
+    def add_node(self, node: GraphNode) -> bool:
+        if node.id in self.nodes:
+            return True
+        if len(self.nodes) >= self.max_nodes:
+            self.truncated = True
+            return False
+        self.nodes[node.id] = node
+        return True
+
+    def add_edge(
+        self, source: str, target: str, rel: str, conf: str, status: str,
+        methods: Iterable[str], count: int, has_error: bool,
+    ) -> None:
+        eid = f"{source}->{target}:{rel}"
+        e = self.edges.get(eid)
+        if e is None:
+            e = self.edges[eid] = _Edge(eid, source, target, rel, conf, status)
+        else:
+            e.confidence = weakest_confidence(e.confidence, conf)
+            if STATUS_RANK.get(status, 0) > STATUS_RANK.get(e.resolution_status, 0):
+                e.resolution_status = status
+        e.methods.update(methods)
+        e.count += count
+        e.has_error = e.has_error or has_error or status == "error"
+
+    def response(self) -> GraphResponse:
+        edges = [
+            GraphEdge(
+                id=e.id, source=e.source, target=e.target,
+                relationship_type=e.relationship_type, confidence=e.confidence,
+                resolution_status=e.resolution_status,
+                discovery_methods=sorted(e.methods), count=e.count, has_error=e.has_error,
+            )
+            for e in self.edges.values()
+        ]
+        nodes = list(self.nodes.values())
+        return GraphResponse(
+            nodes=nodes, edges=edges, truncated=self.truncated,
+            stats=GraphStats(
+                nodes=len(nodes), edges=len(edges),
+                unresolved=sum(1 for n in nodes if n.kind == "unresolved"),
+            ),
+        )
+
+
+def _edge_filters(stmt: Select, f: GraphFilters) -> Select:
+    if f.relationship_types:
+        stmt = stmt.where(Dependency.relationship_type.in_(f.relationship_types))
+    if f.discovery_methods:
+        stmt = stmt.where(Dependency.discovery_method.in_(f.discovery_methods))
+    if f.confidences:
+        stmt = stmt.where(Dependency.confidence.in_(f.confidences))
+    if f.resolution_statuses:
+        stmt = stmt.where(Dependency.resolution_status.in_(f.resolution_statuses))
+    return stmt
+
+
+def _asset_node(a: Asset) -> GraphNode:
+    return GraphNode(
+        id=f"asset:{a.id}", kind="asset", label=a.name, package=a.package_name,
+        asset_type=a.asset_type, asset_id=a.id, extraction_status=a.extraction_status,
+    )
+
+
+def _unres_node(ref: str | None) -> GraphNode:
+    return GraphNode(
+        id=unresolved_node_id(ref), kind="unresolved", label=ref or "(unknown)",
+        extraction_status=None,
+    )
+
+
+# --------------------------------------------------------------------- entity
+
+
+def _fetch_asset_edges(
+    session: Session, instance_id: str, frontier: list[str], direction: str, f: GraphFilters
+) -> list[Dependency]:
+    rows: dict[int, Dependency] = {}
+    for chunk in _chunks(frontier):
+        conds = []
+        if direction in ("outgoing", "both"):
+            conds.append(Dependency.source_asset_id.in_(chunk))
+        if direction in ("incoming", "both"):
+            conds.append(Dependency.target_asset_id.in_(chunk))
+        stmt = _edge_filters(
+            select(Dependency).where(Dependency.instance_id == instance_id, or_(*conds)), f
+        ).order_by(Dependency.id)
+        for d in session.execute(stmt).scalars():
+            rows[d.id] = d
+    return sorted(rows.values(), key=lambda d: d.id)
+
+
+def build_entity_graph(session: Session, req: GraphRequest) -> GraphResponse:
+    f = req.filters
+    acc = _Acc(req.max_nodes)
+    assets: dict[str, Asset] = {}
+
+    def load(ids: Iterable[str]) -> None:
+        need = [i for i in set(ids) if i not in assets]
+        for chunk in _chunks(need):
+            for a in session.execute(
+                select(Asset).where(Asset.instance_id == req.instance_id, Asset.id.in_(chunk))
+            ).scalars():
+                assets[a.id] = a
+
+    def allowed(a: Asset | None) -> bool:
+        if a is None or a.removed_at is not None:
+            return False
+        if f.asset_types and a.asset_type not in f.asset_types:
+            return False
+        return not (f.packages and a.package_name not in f.packages)
+
+    load(req.seeds)
+    frontier: list[str] = []
+    for sid in dict.fromkeys(req.seeds):
+        a = assets.get(sid)
+        if a is None or a.removed_at is not None:
+            continue
+        if acc.add_node(_asset_node(a)):
+            frontier.append(sid)
+
+    visited = set(frontier)
+    out_ok = req.direction in ("outgoing", "both")
+    in_ok = req.direction in ("incoming", "both")
+
+    for _ in range(req.depth):
+        if not frontier:
+            break
+        fset = set(frontier)
+        rows = _fetch_asset_edges(session, req.instance_id, frontier, req.direction, f)
+        load(x for d in rows for x in (d.source_asset_id, d.target_asset_id) if x)
+        nxt: list[str] = []
+        for d in rows:
+            src, tgt = d.source_asset_id, d.target_asset_id
+            src_node, tgt_node = f"asset:{src}", None
+            # source end
+            if f"asset:{src}" not in acc.nodes:
+                if not (in_ok and tgt in fset and allowed(assets.get(src))):
+                    continue
+                if not acc.add_node(_asset_node(assets[src])):
+                    continue
+                visited.add(src)
+                nxt.append(src)
+            # target end
+            if tgt is None:
+                if not (out_ok and src in fset):
+                    continue
+                n = _unres_node(d.target_ref)
+                if not acc.add_node(n):
+                    continue
+                tgt_node = n.id
+            else:
+                if f"asset:{tgt}" not in acc.nodes:
+                    if not (out_ok and src in fset and allowed(assets.get(tgt))):
+                        continue
+                    if not acc.add_node(_asset_node(assets[tgt])):
+                        continue
+                    visited.add(tgt)
+                    nxt.append(tgt)
+                tgt_node = f"asset:{tgt}"
+            acc.add_edge(
+                src_node, tgt_node, d.relationship_type, d.confidence, d.resolution_status,
+                [d.discovery_method], 1, d.resolution_status == "error",
+            )
+        frontier = nxt
+
+    return acc.response()
+
+
+# -------------------------------------------------------------------- package
+
+
+def _pkg_node(name: str, expanded: bool, coverage: dict) -> GraphNode:
+    cov = coverage.get(name)
+    return GraphNode(
+        id=f"pkg:{name}", kind="package", label=name, package=name,
+        expandable=True, expanded=expanded,
+        coverage=float(cov["ratio"]) if cov else None,
+    )
+
+
+def _aggregate_package_edges(
+    session: Session, instance_id: str, frontier: list[str], direction: str, f: GraphFilters
+) -> list[tuple]:
+    """SQL aggregation: rows of (src_pkg, tgt_pkg|None, ref|None, rel, conf, method,
+    status, count, has_error)."""
+    tgt_ref = case((Dependency.target_package.is_(None), Dependency.target_ref), else_=None)
+    cols = [
+        Dependency.source_package, Dependency.target_package, tgt_ref,
+        Dependency.relationship_type, Dependency.confidence, Dependency.discovery_method,
+        Dependency.resolution_status,
+    ]
+    err = func.max(case((Dependency.resolution_status == "error", 1), else_=0))
+    result: list[tuple] = []
+    for chunk in _chunks(frontier):
+        conds = []
+        if direction in ("outgoing", "both"):
+            conds.append(Dependency.source_package.in_(chunk))
+        if direction in ("incoming", "both"):
+            conds.append(Dependency.target_package.in_(chunk))
+        stmt = select(*cols, func.count(), err).where(
+            Dependency.instance_id == instance_id, or_(*conds)
+        )
+        if f.asset_types:
+            src_a, tgt_a = aliased(Asset), aliased(Asset)
+            stmt = (
+                stmt.join(src_a, src_a.id == Dependency.source_asset_id)
+                .outerjoin(tgt_a, tgt_a.id == Dependency.target_asset_id)
+                .where(
+                    src_a.asset_type.in_(f.asset_types),
+                    or_(tgt_a.id.is_(None), tgt_a.asset_type.in_(f.asset_types)),
+                )
+            )
+        stmt = _edge_filters(stmt, f).group_by(*cols)
+        result.extend(tuple(r) for r in session.execute(stmt))
+    return result
+
+
+def build_package_graph(session: Session, req: GraphRequest) -> GraphResponse:
+    f = req.filters
+    acc = _Acc(req.max_nodes)
+    expand = set(req.expand_packages)
+    out_ok = req.direction in ("outgoing", "both")
+    in_ok = req.direction in ("incoming", "both")
+
+    known = set(
+        session.execute(
+            select(Asset.package_name).where(Asset.instance_id == req.instance_id).distinct()
+        ).scalars()
+    )
+    known |= set(
+        session.execute(
+            select(Package.name).where(Package.instance_id == req.instance_id)
+        ).scalars()
+    )
+    seeds = [s for s in dict.fromkeys(req.seeds) if s in known]
+    visited: set[str] = set()
+    frontier: list[str] = []
+    for s in seeds:
+        if acc.add_node(_pkg_node(s, s in expand, {})):
+            visited.add(s)
+            frontier.append(s)
+
+    edge_rows: list[tuple] = []
+    for _ in range(req.depth):
+        if not frontier:
+            break
+        fset = set(frontier)
+        rows = _aggregate_package_edges(session, req.instance_id, frontier, req.direction, f)
+        nxt: list[str] = []
+        for row in rows:
+            src, tgt = row[0], row[1]
+            if tgt is None:
+                if not (out_ok and src in fset and src in visited):
+                    continue
+            elif src == tgt:
+                edge_rows.append(row)
+                continue
+            # discover neighbour packages
+            if src not in visited:
+                if not (in_ok and tgt in fset) or (f.packages and src not in f.packages):
+                    continue
+                if not acc.add_node(_pkg_node(src, src in expand, {})):
+                    continue
+                visited.add(src)
+                nxt.append(src)
+            if tgt is not None and tgt not in visited:
+                if not (out_ok and src in fset) or (f.packages and tgt not in f.packages):
+                    continue
+                if not acc.add_node(_pkg_node(tgt, tgt in expand, {})):
+                    continue
+                visited.add(tgt)
+                nxt.append(tgt)
+            edge_rows.append(row)
+        frontier = nxt
+
+    expanded_pkgs = expand & visited
+    # Aggregated package edges (skip those touching expanded packages and self loops).
+    for src, tgt, ref, rel, conf, method, status, cnt, err in edge_rows:
+        if src in expanded_pkgs or tgt in expanded_pkgs or src == tgt:
+            continue
+        if src not in visited or (tgt is not None and tgt not in visited):
+            continue
+        if tgt is None:
+            n = _unres_node(ref)
+            if not acc.add_node(n):
+                continue
+            tnode = n.id
+        else:
+            tnode = f"pkg:{tgt}"
+        acc.add_edge(f"pkg:{src}", tnode, rel, conf, status, [method], cnt, bool(err))
+
+    if expanded_pkgs:
+        _expand(session, req, acc, visited, expanded_pkgs)
+
+    cov = coverage_by_package(session, req.instance_id, list(visited))
+    for node in acc.nodes.values():
+        if node.kind == "package" and node.package in cov:
+            node.coverage = float(cov[node.package]["ratio"])
+    return acc.response()
+
+
+def _expand(
+    session: Session, req: GraphRequest, acc: _Acc, visited: set[str], expanded: set[str]
+) -> None:
+    f = req.filters
+    stmt = select(Dependency).where(
+        Dependency.instance_id == req.instance_id,
+        or_(Dependency.source_package.in_(expanded), Dependency.target_package.in_(expanded)),
+        Dependency.source_package.in_(visited),
+        or_(Dependency.target_package.is_(None), Dependency.target_package.in_(visited)),
+    )
+    stmt = _edge_filters(stmt, f).order_by(Dependency.id).limit(EXPANSION_ROW_CAP + 1)
+    rows = list(session.execute(stmt).scalars())
+    if len(rows) > EXPANSION_ROW_CAP:
+        rows = rows[:EXPANSION_ROW_CAP]
+        acc.truncated = True
+
+    ids = {x for d in rows for x in (d.source_asset_id, d.target_asset_id) if x}
+    assets: dict[str, Asset] = {}
+    for chunk in _chunks(list(ids)):
+        for a in session.execute(select(Asset).where(Asset.id.in_(chunk))).scalars():
+            assets[a.id] = a
+
+    def ok(a: Asset | None) -> bool:
+        if a is None or a.removed_at is not None:
+            return False
+        return not (f.asset_types and a.asset_type not in f.asset_types)
+
+    def endpoint(asset_id: str, pkg: str) -> str | None:
+        if pkg in expanded:
+            a = assets.get(asset_id)
+            if not ok(a):
+                return None
+            return _asset_node(a).id if acc.add_node(_asset_node(a)) else None
+        return f"pkg:{pkg}"
+
+    for d in rows:
+        src_exp = d.source_package in expanded
+        tgt_exp = d.target_package in expanded
+        if not (src_exp or tgt_exp):
+            continue
+        s = endpoint(d.source_asset_id, d.source_package)
+        if s is None:
+            continue
+        if d.target_asset_id is None:
+            n = _unres_node(d.target_ref)
+            if not acc.add_node(n):
+                continue
+            t: str | None = n.id
+        else:
+            t = endpoint(d.target_asset_id, d.target_package or "")
+        if t is None:
+            continue
+        acc.add_edge(
+            s, t, d.relationship_type, d.confidence, d.resolution_status,
+            [d.discovery_method], 1, d.resolution_status == "error",
+        )
+
+    # Show remaining assets of expanded packages while budget allows.
+    budget = acc.max_nodes - len(acc.nodes)
+    if budget <= 0:
+        acc.truncated = acc.truncated or True
+        return
+    stmt2 = select(Asset).where(
+        Asset.instance_id == req.instance_id,
+        Asset.package_name.in_(expanded),
+        Asset.removed_at.is_(None),
+    )
+    if f.asset_types:
+        stmt2 = stmt2.where(Asset.asset_type.in_(f.asset_types))
+    stmt2 = stmt2.order_by(Asset.qualified_name).limit(budget + len(acc.nodes) + 1)
+    for a in session.execute(stmt2).scalars():
+        if f"asset:{a.id}" in acc.nodes:
+            continue
+        if not acc.add_node(_asset_node(a)):
+            break
+
+
+def build_graph(session: Session, req: GraphRequest) -> GraphResponse:
+    if req.level == "entity":
+        return build_entity_graph(session, req)
+    return build_package_graph(session, req)
+
+
+# ------------------------------------------------------------- flat edge lists
+
+
+def traverse_edges(
+    session: Session,
+    instance_id: str,
+    asset_id: str,
+    direction: str,
+    depth: int,
+    limit: int = 2000,
+) -> tuple[list[Dependency], bool]:
+    """BFS returning raw Dependency rows (cycle safe, de-duplicated)."""
+    seen_rows: dict[int, Dependency] = {}
+    visited = {asset_id}
+    frontier = [asset_id]
+    truncated = False
+    for _ in range(depth):
+        if not frontier:
+            break
+        rows = _fetch_asset_edges(
+            session, instance_id, frontier, direction, GraphFilters()
+        )
+        nxt: list[str] = []
+        for d in rows:
+            if d.id in seen_rows:
+                continue
+            if len(seen_rows) >= limit:
+                truncated = True
+                break
+            seen_rows[d.id] = d
+            n = d.target_asset_id if direction == "outgoing" else d.source_asset_id
+            if n and n not in visited:
+                visited.add(n)
+                nxt.append(n)
+        if truncated:
+            break
+        frontier = nxt
+    return sorted(seen_rows.values(), key=lambda d: d.id), truncated

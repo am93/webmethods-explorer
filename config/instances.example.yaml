@@ -1,0 +1,11 @@
+# Example Integration Server definitions. Passwords are NOT stored here:
+# enter them in the UI (kept in the OS credential store) or set the env var named in password_env.
+instances:
+  - name: dev-is
+    protocol: https
+    host: is-dev.example.com
+    port: 5543
+    username: Administrator
+    password_env: WM_DEV_IS_PASSWORD
+    verify_tls: true
+    timeout_s: 30

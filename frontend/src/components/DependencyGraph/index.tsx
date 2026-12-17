@@ -1,0 +1,188 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Background, Controls, MarkerType, MiniMap, ReactFlow, ReactFlowProvider, useNodesState, useReactFlow,
+  type Edge, type OnNodesChange,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import { useGraph } from "../../hooks/useGraph";
+import { highlightSets, pkgName } from "../../stores/graphStore";
+import type { GraphNode } from "../../api/graphTypes";
+import { GraphActionsContext, nodeTypes, type Emphasis, type FlowNode } from "./GraphNodes";
+import { EVIDENCE_META, edgeStyle, evidenceOf } from "./graphStyle";
+import Legend from "./Legend";
+import Toolbar from "./Toolbar";
+
+export interface DependencyGraphProps {
+  selection: string[];
+  onSelectNode: (node: GraphNode) => void;
+  /** Instance to query; optional only in mock mode. */
+  instanceId?: string;
+  mock?: boolean;
+}
+
+interface Menu { node: GraphNode; x: number; y: number }
+
+function Inner({ selection, onSelectNode, instanceId, mock }: DependencyGraphProps) {
+  const g = useGraph({ instanceId, selection, mock });
+  const rf = useReactFlow();
+  const [flowNodes, setFlowNodes, applyChanges] = useNodesState<FlowNode>([]);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectedEdge, setSelectedEdge] = useState<string | null>(null);
+  const [menu, setMenu] = useState<Menu | null>(null);
+  const manual = useRef<Record<string, { x: number; y: number }>>({});
+  const [legend, setLegend] = useState(true);
+
+  const hl = useMemo(() => highlightSets(g.edges, selectedIds), [g.edges, selectedIds]);
+  const emphasisOf = useCallback((id: string): Emphasis => {
+    if (selectedIds.length === 0) return "none";
+    if (selectedIds.includes(id)) return "selected";
+    if (hl.upstream.has(id)) return "upstream";
+    if (hl.downstream.has(id)) return "downstream";
+    return "dim";
+  }, [selectedIds, hl]);
+
+  // Sync server graph + layout into React Flow nodes, preserving measurement and manual drags.
+  useEffect(() => {
+    const dir = g.layoutDir;
+    setFlowNodes((prev) => {
+      const old = new Map(prev.map((n) => [n.id, n]));
+      return g.nodes.map((n) => ({
+        ...old.get(n.id),
+        id: n.id,
+        type: n.kind,
+        position: manual.current[n.id] ?? g.positions[n.id] ?? old.get(n.id)?.position ?? { x: 0, y: 0 },
+        selected: selectedIds.includes(n.id),
+        data: { node: n, emphasis: emphasisOf(n.id), dir },
+      }));
+    });
+  }, [g.nodes, g.positions, g.layoutDir, selectedIds, emphasisOf, setFlowNodes]);
+
+  // Fresh layout (reset / direction change) discards manual positions.
+  useEffect(() => { manual.current = {}; }, [g.layoutDir, g.state.filters, g.state.direction]);
+  useEffect(() => { rf.fitView({ duration: 200, padding: 0.15 }).catch(() => {}); }, [g.positions, rf]);
+
+  const onNodesChange: OnNodesChange<FlowNode> = useCallback((changes) => {
+    for (const c of changes) {
+      if (c.type === "position" && c.position) manual.current[c.id] = c.position;
+    }
+    applyChanges(changes);
+  }, [applyChanges]);
+
+  const edges: Edge[] = useMemo(() => g.edges.map((e) => {
+    const touched = selectedIds.length > 0 && (
+      (selectedIds.includes(e.source) || hl.upstream.has(e.source)) && (selectedIds.includes(e.target) || hl.upstream.has(e.target)) ||
+      (selectedIds.includes(e.source) || hl.downstream.has(e.source)) && (selectedIds.includes(e.target) || hl.downstream.has(e.target)));
+    const color = EVIDENCE_META[evidenceOf(e)].color;
+    return {
+      id: e.id, source: e.source, target: e.target, type: "default",
+      selected: e.id === selectedEdge,
+      label: e.count > 1 ? `${e.count}` : undefined,
+      labelStyle: { fill: "#8b95a5", fontSize: 10 },
+      labelBgStyle: { fill: "#0f1217" },
+      markerEnd: { type: MarkerType.ArrowClosed, color, width: 14, height: 14 },
+      style: edgeStyle(e, { dim: selectedIds.length > 0 && !touched, hot: touched, selected: e.id === selectedEdge }),
+      data: { evidence: evidenceOf(e) },
+    };
+  }), [g.edges, selectedIds, hl, selectedEdge]);
+
+  const actions = useMemo(() => ({
+    togglePackage: (name: string, expand: boolean) => (expand ? g.expandPackage(name) : g.collapsePackage(name)),
+  }), [g.expandPackage, g.collapsePackage]);
+
+  const knownPackages = useMemo(
+    () => [...new Set(g.nodes.filter((n) => n.package).map((n) => n.package))].sort(),
+    [g.nodes],
+  );
+  const edgeInfo = g.edges.find((e) => e.id === selectedEdge);
+
+  if (!g.ready) {
+    return <div className="grid h-full place-items-center p-6 text-sm text-muted">Select a package or asset to view its dependency graph.</div>;
+  }
+
+  return (
+    <GraphActionsContext.Provider value={actions}>
+      <div className="flex h-full min-h-0 flex-col" data-testid="dependency-graph">
+        <Toolbar
+          direction={g.state.direction} layoutDir={g.layoutDir} depth={g.state.depth} filters={g.state.filters}
+          packages={knownPackages}
+          onFit={() => rf.fitView({ duration: 200, padding: 0.15 })}
+          onRelayout={() => { manual.current = {}; g.relayout(); }}
+          onReset={() => { manual.current = {}; setSelectedIds([]); setSelectedEdge(null); g.reset(); }}
+          onLayoutDir={g.setLayoutDir} onDirection={g.setDirection} onDepth={g.setDepth}
+          onExpandAll={g.expandAll} onFilters={g.setFilters}
+        />
+        <div className="relative min-h-0 flex-1">
+          <ReactFlow
+            nodes={flowNodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange}
+            className="dark" minZoom={0.1} maxZoom={2} fitView proOptions={{ hideAttribution: true }}
+            multiSelectionKeyCode={["Meta", "Control", "Shift"]}
+            onSelectionChange={({ nodes }) => setSelectedIds((prev) => {
+              const next = nodes.map((n) => n.id);
+              return prev.length === next.length && prev.every((x, i) => x === next[i]) ? prev : next;
+            })}
+            onNodeClick={(_, n) => { setSelectedEdge(null); setMenu(null); onSelectNode((n as FlowNode).data.node); }}
+            onNodeDoubleClick={(_, n) => {
+              const node = (n as FlowNode).data.node;
+              if (node.kind === "package" && node.expandable) (node.expanded ? g.collapsePackage : g.expandPackage)(pkgName(node));
+            }}
+            onNodeContextMenu={(ev, n) => { ev.preventDefault(); setMenu({ node: (n as FlowNode).data.node, x: ev.clientX, y: ev.clientY }); }}
+            onEdgeClick={(_, e) => setSelectedEdge(e.id)}
+            onPaneClick={() => { setMenu(null); setSelectedEdge(null); }}
+          >
+            <Background color="#232a34" gap={20} />
+            <Controls showInteractive={false} />
+            <MiniMap pannable zoomable className="!bg-panel" maskColor="rgba(15,18,23,0.7)" nodeColor="#2b3442" />
+          </ReactFlow>
+          <div className="pointer-events-none absolute right-2 top-2 z-10 flex flex-col items-end gap-1 [&>*]:pointer-events-auto">
+            <button className="rounded border border-line bg-panel px-2 py-0.5 text-[11px] text-muted hover:text-ink" onClick={() => setLegend((v) => !v)}>
+              {legend ? "Hide legend" : "Legend"}
+            </button>
+            {legend && <Legend />}
+          </div>
+          <div className="pointer-events-none absolute bottom-2 left-12 z-10 flex gap-2 text-[11px]">
+            {g.loading && <span className="rounded bg-panel px-2 py-0.5 text-muted">Loading...</span>}
+            {g.error && <span role="alert" className="rounded bg-panel px-2 py-0.5 text-red-300">{g.error}</span>}
+            {g.truncated && <span className="rounded bg-panel px-2 py-0.5 text-amber-300">Truncated at node limit; narrow filters or depth.</span>}
+            {!g.loading && !g.error && g.nodes.length === 0 && <span className="rounded bg-panel px-2 py-0.5 text-muted">No dependencies found.</span>}
+          </div>
+          {edgeInfo && (
+            <div className="absolute bottom-2 right-2 z-10 w-64 rounded-md border border-line bg-panel p-2 text-[11px]" data-testid="edge-info">
+              <div className="mb-1 font-medium">{edgeInfo.relationship_type} <span className="text-muted">x{edgeInfo.count}</span></div>
+              <div className="text-muted">Evidence: {EVIDENCE_META[evidenceOf(edgeInfo)].label}</div>
+              <div className="text-muted">Resolution: {edgeInfo.resolution_status}</div>
+              <div className="truncate text-muted">Methods: {edgeInfo.discovery_methods.join(", ") || "-"}</div>
+            </div>
+          )}
+          {menu && (
+            <ul role="menu" className="fixed z-50 w-48 rounded-md border border-line bg-panel py-1 text-xs shadow-xl" style={{ left: menu.x, top: menu.y }}>
+              {[
+                ["Expand outgoing", () => g.expandNeighbors(menu.node, "outgoing")],
+                ["Expand incoming", () => g.expandNeighbors(menu.node, "incoming")],
+                ...(menu.node.kind === "package"
+                  ? [[menu.node.expanded ? "Collapse package" : "Expand package",
+                      () => (menu.node.expanded ? g.collapsePackage : g.expandPackage)(pkgName(menu.node))] as const]
+                  : []),
+              ].map(([label, fn]) => (
+                <li key={label as string}>
+                  <button role="menuitem" className="w-full px-3 py-1 text-left hover:bg-line"
+                    onClick={() => { (fn as () => void)(); setMenu(null); }}>{label as string}</button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+    </GraphActionsContext.Provider>
+  );
+}
+
+export default function DependencyGraph(props: DependencyGraphProps) {
+  return (
+    <ReactFlowProvider>
+      <Inner {...props} />
+    </ReactFlowProvider>
+  );
+}
+
+export { default as Legend } from "./Legend";
+export { mockGraph } from "./mock";

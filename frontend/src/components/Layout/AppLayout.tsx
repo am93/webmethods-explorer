@@ -1,0 +1,70 @@
+import { useState, type ReactNode } from "react";
+import { Group, Panel, Separator } from "react-resizable-panels";
+import { Info, Network } from "lucide-react";
+import { useVersion } from "../../hooks/useVersion";
+
+function Handle() {
+  return <Separator className="w-px bg-line transition-colors hover:bg-accent data-[separator=active]:bg-accent" />;
+}
+
+function PanelHeader({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex h-9 items-center border-b border-line px-3 text-xs font-medium uppercase tracking-wider text-muted">
+      {children}
+    </div>
+  );
+}
+
+function About({ onClose }: { onClose: () => void }) {
+  const { data } = useVersion();
+  return (
+    <div role="dialog" aria-label="About" className="absolute right-3 top-12 z-10 w-72 rounded-md border border-line bg-panel p-4 text-sm shadow-xl">
+      <div className="mb-2 font-semibold">webMethods Explorer</div>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 font-mono text-xs">
+        <dt className="text-muted">Version</dt><dd>{data?.version ?? "…"}</dd>
+        <dt className="text-muted">Build</dt><dd>{data?.build_date ?? "…"}</dd>
+        <dt className="text-muted">Commit</dt><dd>{data?.git_commit ?? "…"}</dd>
+      </dl>
+      <button onClick={onClose} className="mt-3 text-xs text-accent hover:underline">Close</button>
+    </div>
+  );
+}
+
+export interface AppLayoutProps {
+  browser: ReactNode;
+  graph: ReactNode;
+  details: ReactNode;
+}
+
+export default function AppLayout({ browser, graph, details }: AppLayoutProps) {
+  const [about, setAbout] = useState(false);
+  return (
+    <div className="relative flex h-full flex-col">
+      <header className="flex h-11 items-center gap-2 border-b border-line bg-panel px-3">
+        <Network size={18} className="text-accent" />
+        <span className="text-sm font-semibold">webMethods Explorer</span>
+        <span className="ml-2 text-xs text-muted">read-only dependency explorer</span>
+        <button aria-label="About" onClick={() => setAbout((v) => !v)} className="ml-auto rounded p-1.5 text-muted hover:bg-line hover:text-ink">
+          <Info size={16} />
+        </button>
+      </header>
+      {about && <About onClose={() => setAbout(false)} />}
+      <Group orientation="horizontal" className="flex-1">
+        <Panel defaultSize="22%" minSize="14%" className="flex flex-col bg-panel">
+          <PanelHeader>Packages</PanelHeader>
+          <div className="min-h-0 flex-1 overflow-auto">{browser}</div>
+        </Panel>
+        <Handle />
+        <Panel minSize="30%" className="flex flex-col">
+          <PanelHeader>Dependency graph</PanelHeader>
+          <div className="min-h-0 flex-1">{graph}</div>
+        </Panel>
+        <Handle />
+        <Panel defaultSize="24%" minSize="14%" className="flex flex-col bg-panel">
+          <PanelHeader>Details</PanelHeader>
+          <div className="min-h-0 flex-1 overflow-auto">{details}</div>
+        </Panel>
+      </Group>
+    </div>
+  );
+}

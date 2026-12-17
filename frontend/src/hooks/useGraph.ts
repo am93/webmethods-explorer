@@ -1,0 +1,100 @@
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { fetchGraph, isMockMode } from "../api/graphApi";
+import type { GraphDirection, GraphFilters, GraphNode, GraphRequest, GraphResponse } from "../api/graphTypes";
+import { EXPAND_ALL_LIMIT, buildRequest, graphReducer, initialGraphState, pkgName } from "../stores/graphStore";
+import { mockGraph } from "../components/DependencyGraph/mock";
+import { layoutGraph, type LayoutDirection } from "../components/DependencyGraph/layout";
+
+export interface UseGraphOptions {
+  instanceId?: string;
+  selection: string[];
+  mock?: boolean;
+}
+
+export function useGraph({ instanceId, selection, mock }: UseGraphOptions) {
+  const useMock = mock ?? isMockMode();
+  const [state, dispatch] = useReducer(graphReducer, initialGraphState);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [layoutDir, setLayoutDir] = useState<LayoutDirection>("RIGHT");
+  const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
+  const [layoutTick, setLayoutTick] = useState(0);
+  const [resetTick, setResetTick] = useState(0);
+  const lastReplaceKey = useRef<string | null>(null);
+  const ready = useMock || !!instanceId;
+
+  const run = useCallback(
+    async (req: GraphRequest, signal?: AbortSignal): Promise<GraphResponse> =>
+      useMock ? mockGraph(req) : fetchGraph(req, signal),
+    [useMock],
+  );
+
+  const selKey = selection.join("|");
+  const replaceKey = JSON.stringify([instanceId, selKey, state.direction, state.depth, state.filters, resetTick]);
+  const expandedKey = state.expandedPackages.join("|");
+
+  // Primary lazy load: replaces the graph when the query changes, merges when only expansion changed.
+  useEffect(() => {
+    if (!ready) return;
+    const ctrl = new AbortController();
+    const replace = lastReplaceKey.current !== replaceKey;
+    lastReplaceKey.current = replaceKey;
+    const req = buildRequest(instanceId ?? "mock", selKey ? selKey.split("|") : [], state);
+    setLoading(true);
+    setError(null);
+    run(req, ctrl.signal)
+      .then((response) => dispatch({ type: replace ? "replace" : "merge", response }))
+      .catch((e: unknown) => { if (!ctrl.signal.aborted) setError(e instanceof Error ? e.message : String(e)); })
+      .finally(() => { if (!ctrl.signal.aborted) setLoading(false); });
+    return () => ctrl.abort();
+  }, [ready, replaceKey, expandedKey, run]);
+
+  const nodes = useMemo(() => Object.values(state.nodes), [state.nodes]);
+  const edges = useMemo(() => Object.values(state.edges), [state.edges]);
+
+  // Async layout, re-run when the id set / direction / reset tick changes.
+  const idSig = useMemo(() => nodes.map((n) => n.id).sort().join(",") + "#" + edges.map((e) => e.id).sort().join(","), [nodes, edges]);
+  useEffect(() => {
+    let alive = true;
+    layoutGraph(nodes, edges, layoutDir).then((p) => { if (alive) setPositions(p); }).catch((e: unknown) => {
+      if (alive) setError(e instanceof Error ? e.message : String(e));
+    });
+    return () => { alive = false; };
+  }, [idSig, layoutDir, layoutTick]);
+
+  /** Fetch neighbours of one node and merge them in (never replaces). */
+  const expandNeighbors = useCallback(async (node: GraphNode, direction: GraphDirection) => {
+    const isPkg = node.kind === "package";
+    const seed = isPkg ? pkgName(node) : node.asset_id;
+    if (!seed) return;
+    const req = buildRequest(instanceId ?? "mock", [], state, {
+      level: isPkg ? "package" : "entity", seeds: [seed], direction, depth: 1,
+    });
+    setLoading(true);
+    try {
+      dispatch({ type: "merge", response: await run(req) });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [instanceId, run, state]);
+
+  return {
+    state, nodes, edges, positions, loading, error, ready, layoutDir,
+    truncated: state.truncated,
+    setLayoutDir,
+    relayout: () => setLayoutTick((t) => t + 1),
+    expandPackage: (name: string) => dispatch({ type: "expandPackage", name }),
+    collapsePackage: (name: string) => dispatch({ type: "collapsePackage", name }),
+    expandAll: () => {
+      const names = nodes.filter((n) => n.kind === "package").map(pkgName).slice(0, EXPAND_ALL_LIMIT);
+      dispatch({ type: "setExpanded", names: [...state.expandedPackages, ...names] });
+    },
+    setDirection: (direction: GraphDirection) => dispatch({ type: "setDirection", direction }),
+    setDepth: (depth: number) => dispatch({ type: "setDepth", depth }),
+    setFilters: (filters: GraphFilters) => dispatch({ type: "setFilters", filters }),
+    reset: () => { dispatch({ type: "reset" }); setResetTick((t) => t + 1); },
+    expandNeighbors,
+  };
+}

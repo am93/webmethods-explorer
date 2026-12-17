@@ -1,0 +1,36 @@
+import ELK from "elkjs/lib/elk.bundled.js";
+import type { GraphEdge, GraphNode } from "../../api/graphTypes";
+
+export type LayoutDirection = "RIGHT" | "DOWN";
+export const NODE_W = 190;
+export const NODE_H = 48;
+export const PKG_H = 64;
+
+const elk = new ELK();
+
+export const nodeSize = (n: GraphNode) => ({ width: NODE_W, height: n.kind === "package" ? PKG_H : NODE_H });
+
+/** Async layered layout. Cycles are handled by ELK's cycle breaking; unknown edge endpoints are skipped. */
+export async function layoutGraph(
+  nodes: GraphNode[], edges: GraphEdge[], direction: LayoutDirection,
+): Promise<Record<string, { x: number; y: number }>> {
+  if (nodes.length === 0) return {};
+  const ids = new Set(nodes.map((n) => n.id));
+  const res = await elk.layout({
+    id: "root",
+    layoutOptions: {
+      "elk.algorithm": "layered",
+      "elk.direction": direction,
+      "elk.layered.cycleBreaking.strategy": "GREEDY",
+      "elk.layered.spacing.nodeNodeBetweenLayers": "70",
+      "elk.spacing.nodeNode": "28",
+    },
+    children: nodes.map((n) => ({ id: n.id, ...nodeSize(n) })),
+    edges: edges
+      .filter((e) => ids.has(e.source) && ids.has(e.target) && e.source !== e.target)
+      .map((e) => ({ id: e.id, sources: [e.source], targets: [e.target] })),
+  });
+  const out: Record<string, { x: number; y: number }> = {};
+  for (const c of res.children ?? []) out[c.id] = { x: c.x ?? 0, y: c.y ?? 0 };
+  return out;
+}

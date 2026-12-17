@@ -1,0 +1,366 @@
+"""Read-only async HTTPX connector for IBM webMethods Integration Server 11.1.
+
+Design rules (see docs/IS_API_NOTES.md and docs/PERMISSIONS.md):
+
+* Every IS path lives in ``OPERATIONS`` below. A request can only be made through a
+  registered operation and is re-checked against the allow-list right before sending, so
+  the connector can never issue an unknown or mutating call.
+* Each operation carries a ``verified`` flag. At the time of writing, the IBM documentation
+  host could not be reached from the build environment, so only the Swagger endpoint is
+  corroborated; everything else is UNVERIFIED and each such assumption is commented.
+  POST invokes of built-in services are additionally disabled unless
+  ``ISConnectorConfig.enable_unverified_invokes`` is set, because read-only behaviour of
+  those services has not been confirmed from primary documentation.
+* Credentials are only ever placed in the Authorization header, never logged, and are
+  scrubbed from exception messages.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+import re
+import ssl
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
+
+log = logging.getLogger("wm_explorer.is_connector")
+
+# ---------------------------------------------------------------- exceptions
+
+
+class ISError(Exception):
+    """Base class. ``category`` matches API_CONTRACT InstanceTestResult.error_category."""
+
+    category = "other"
+
+    def __init__(self, message: str, *, status_code: int | None = None):
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
+
+
+class ISAuthError(ISError):
+    category = "auth"
+
+
+class ISPermissionError(ISError):
+    category = "permission"
+
+
+class ISTimeoutError(ISError):
+    category = "timeout"
+
+
+class ISTLSError(ISError):
+    category = "tls"
+
+
+class ISNetworkError(ISError):
+    category = "network"
+
+
+class ISHTTPError(ISError):
+    category = "http"
+
+
+class ISNotAllowedError(ISError):
+    """Raised before any network I/O when a call is not on the allow-list."""
+
+    category = "other"
+
+
+# ---------------------------------------------------------------- config / models
+
+
+class ISConnectorConfig(BaseModel):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    host: str
+    port: int
+    protocol: str = "https"
+    username: str
+    password: SecretStr
+    verify_tls: bool = True
+    ca_bundle_path: str | None = None
+    timeout_s: float = 30.0
+    max_retries: int = 3  # retries after the first attempt
+    backoff_base_s: float = 0.5
+    backoff_max_s: float = 8.0
+    # POST /invoke/... of built-in services: read-only status UNVERIFIED -> off by default.
+    enable_unverified_invokes: bool = False
+
+    @property
+    def base_url(self) -> str:
+        return f"{self.protocol}://{self.host}:{self.port}"
+
+
+class ISResult(BaseModel):
+    """Parsed response. ``data`` is the decoded JSON; ``raw_text`` is the untouched body."""
+
+    operation: str
+    status_code: int
+    data: Any = None
+    raw_text: str = ""
+    verified: bool = False
+
+
+class TestStep(BaseModel):
+    __test__ = False
+    name: str
+    ok: bool
+    detail: str = ""
+
+
+class InstanceTestResult(BaseModel):
+    ok: bool
+    steps: list[TestStep] = Field(default_factory=list)
+    server_version: str | None = None
+    error_category: str | None = None
+
+
+# ---------------------------------------------------------------- allow-list
+
+
+@dataclass(frozen=True)
+class Operation:
+    name: str
+    method: str
+    template: str  # path with {param} placeholders
+    pattern: re.Pattern[str]  # allow-list entry for the rendered path
+    verified: bool  # True only if corroborated by IBM documentation
+    invoke: bool = False  # POST invoke of a built-in service
+    note: str = ""
+
+
+_SEG = r"[A-Za-z0-9_.\-]+"
+
+
+def _op(name, method, template, verified, invoke=False, note=""):
+    regex = "^" + re.escape(template).replace(r"\{p\}", _SEG).replace(r"\{package\}", _SEG) + "$"
+    return Operation(name, method, template, re.compile(regex), verified, invoke, note)
+
+
+# Paths below are those named in docs/ARCHITECTURE.md. Only the Swagger endpoint was seen
+# in an IBM doc search result (11.1 "Integration Server Administrator API Operations":
+# GET /admin/swagger/{productName}). All others: UNVERIFIED, see docs/IS_API_NOTES.md.
+OPERATIONS: dict[str, Operation] = {
+    o.name: o
+    for o in [
+        _op("swagger", "GET", "/admin/swagger/integrationServer", True),
+        _op("list_packages", "GET", "/admin/package", False),
+        _op("get_package", "GET", "/admin/package/{package}", False),
+        _op("list_asset_types", "GET", "/admin/assettype", False),
+        _op("list_assets", "GET", "/admin/asset", False),
+        _op("list_nodes", "GET", "/admin/node", False),
+        _op("package_dependent_assets", "GET", "/admin/package/{package}/dependent/asset", False),
+        # Built-in service invokes. Service names appear in IBM 11.1 release notes /
+        # 10.x Assets-folder listings (secondary evidence). Invocation path format
+        # /invoke/<folder>/<service> and POST+JSON are UNVERIFIED assumptions.
+        # NOTE: POST /admin/package/{p}/asset is deliberately NOT registered: a POST on an
+        # asset collection looks like a create/mutation and is unverified.
+        _op("pub.assets:getAssetInfo", "POST", "/invoke/pub.assets/getAssetInfo", False, True),
+        _op("pub.assets:getAssetsFromDependentPackages", "POST",
+            "/invoke/pub.assets/getAssetsFromDependentPackages", False, True),
+        _op("pub.assets:getPackageAssetsWithFilter", "POST",
+            "/invoke/pub.assets/getPackageAssetsWithFilter", False, True),
+        _op("pub.assets:getChecksums", "POST", "/invoke/pub.assets/getChecksums", False, True),
+        _op("pub.assets:getHostedAPIs", "POST", "/invoke/pub.assets/getHostedAPIs", False, True),
+    ]
+}
+
+ALLOWED_METHODS = frozenset({"GET", "POST"})
+_PKG_RE = re.compile(r"^[A-Za-z0-9_.\-]+$")
+
+
+def _render(op: Operation, **params: str) -> str:
+    path = op.template
+    for k, v in params.items():
+        if not _PKG_RE.match(v):
+            raise ISNotAllowedError(f"illegal characters in path parameter {k!r}")
+        path = path.replace("{" + k + "}", quote(v, safe=""))
+    return path
+
+
+# ---------------------------------------------------------------- connector
+
+
+def _chain(exc: BaseException):
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        yield exc
+        exc = exc.__cause__ or exc.__context__
+
+
+class ISConnector:
+    def __init__(
+        self,
+        config: ISConnectorConfig,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ):
+        self.config = config
+        self._transport = transport
+        self._sleep = sleep
+        self._client: httpx.AsyncClient | None = None
+
+    # -- lifecycle
+    async def __aenter__(self) -> ISConnector:
+        verify: bool | ssl.SSLContext = self.config.verify_tls
+        if self.config.verify_tls and self.config.ca_bundle_path:
+            verify = ssl.create_default_context(cafile=self.config.ca_bundle_path)
+        kwargs: dict[str, Any] = dict(
+            base_url=self.config.base_url,
+            auth=httpx.BasicAuth(self.config.username, self.config.password.get_secret_value()),
+            timeout=httpx.Timeout(self.config.timeout_s),
+            headers={"Accept": "application/json"},
+            follow_redirects=False,
+        )
+        if self._transport is not None:
+            kwargs["transport"] = self._transport
+        else:
+            kwargs["verify"] = verify
+        self._client = httpx.AsyncClient(**kwargs)
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    # -- secrets hygiene
+    def _scrub(self, text: str) -> str:
+        pw = self.config.password.get_secret_value()
+        tok = base64.b64encode(f"{self.config.username}:{pw}".encode()).decode()
+        for secret in (tok, pw):
+            if secret:
+                text = text.replace(secret, "***")
+        return text
+
+    # -- core
+    def _check_allowed(self, op: Operation, path: str) -> None:
+        if op.method not in ALLOWED_METHODS or OPERATIONS.get(op.name) is not op:
+            raise ISNotAllowedError(f"operation {op.name!r} is not allowed")
+        if not op.pattern.match(path):
+            raise ISNotAllowedError(f"path not on allow-list for {op.name!r}")
+        if op.invoke and not self.config.enable_unverified_invokes:
+            raise ISNotAllowedError(
+                f"{op.name!r} is an UNVERIFIED service invoke; enable_unverified_invokes is off"
+            )
+
+    async def _send(self, op: Operation, path: str, params=None, json_body=None) -> httpx.Response:
+        assert self._client is not None, "use 'async with ISConnector(...)'"
+        self._check_allowed(op, path)
+        attempts = self.config.max_retries + 1
+        last: ISError | None = None
+        for attempt in range(attempts):
+            try:
+                resp = await self._client.request(op.method, path, params=params, json=json_body)
+            except httpx.TimeoutException:
+                last = ISTimeoutError(f"{op.name}: timed out after {self.config.timeout_s}s")
+            except httpx.TransportError as exc:
+                if any(isinstance(e, ssl.SSLError) for e in _chain(exc)) or "CERTIFICATE_VERIFY" in str(exc):
+                    raise ISTLSError(self._scrub(f"{op.name}: TLS failure: {exc}")) from None
+                last = ISNetworkError(self._scrub(f"{op.name}: network error: {type(exc).__name__}"))
+            else:
+                code = resp.status_code
+                log.debug("IS %s %s -> %s", op.method, path, code)
+                if code == 401:
+                    raise ISAuthError(f"{op.name}: authentication failed (401)", status_code=401)
+                if code == 403:
+                    raise ISPermissionError(f"{op.name}: permission denied (403)", status_code=403)
+                if code == 429 or code >= 500:
+                    last = ISHTTPError(f"{op.name}: HTTP {code}", status_code=code)
+                elif code >= 400:
+                    raise ISHTTPError(f"{op.name}: HTTP {code}", status_code=code)
+                else:
+                    return resp
+            if attempt < attempts - 1:
+                delay = min(self.config.backoff_base_s * (2**attempt), self.config.backoff_max_s)
+                await self._sleep(delay)
+        assert last is not None
+        raise last
+
+    async def _call(self, op_name: str, params=None, json_body=None, **path_params: str) -> ISResult:
+        op = OPERATIONS[op_name]
+        path = _render(op, **path_params)
+        resp = await self._send(op, path, params, json_body)
+        text = resp.text
+        try:
+            data = resp.json()
+        except ValueError:
+            data = None  # non-JSON body kept in raw_text
+        return ISResult(operation=op.name, status_code=resp.status_code, data=data, raw_text=text,
+                        verified=op.verified)
+
+    # -- operations (parsed payload in .data, raw body in .raw_text)
+    async def get_swagger(self) -> ISResult:
+        return await self._call("swagger")
+
+    async def list_packages(self, expand: bool = True) -> ISResult:
+        # `expand=true` param: UNVERIFIED (ARCHITECTURE.md [U]).
+        return await self._call("list_packages", params={"expand": "true"} if expand else None)
+
+    async def get_package(self, name: str) -> ISResult:
+        return await self._call("get_package", package=name)
+
+    async def list_asset_types(self) -> ISResult:
+        return await self._call("list_asset_types")
+
+    async def list_assets(self, params: dict[str, str] | None = None) -> ISResult:
+        # Query params unknown (UNVERIFIED): caller-supplied pass-through.
+        return await self._call("list_assets", params=params)
+
+    async def list_nodes(self, params: dict[str, str] | None = None) -> ISResult:
+        return await self._call("list_nodes", params=params)
+
+    async def package_dependent_assets(self, name: str) -> ISResult:
+        return await self._call("package_dependent_assets", package=name)
+
+    async def invoke_service(self, op_name: str, inputs: dict[str, Any] | None = None) -> ISResult:
+        """POST invoke of a registered built-in service. Input names are UNVERIFIED."""
+        op = OPERATIONS.get(op_name)
+        if op is None or not op.invoke:
+            raise ISNotAllowedError(f"{op_name!r} is not a registered service invoke")
+        return await self._call(op_name, json_body=inputs or {})
+
+    # -- diagnostics
+    async def test_connection(self) -> InstanceTestResult:
+        version: str | None = None
+        result = InstanceTestResult(ok=False)
+        steps = result.steps
+
+        async def step(name: str, coro):
+            try:
+                r = await coro
+            except ISError as exc:
+                steps.append(TestStep(name=name, ok=False, detail=self._scrub(exc.message)))
+                result.error_category = exc.category
+                return None
+            steps.append(TestStep(name=name, ok=True, detail=f"HTTP {r.status_code}"))
+            return r
+
+        sw = await step("connect", self.get_swagger())
+        # A plain HTTP error on the Swagger doc (e.g. 404) is not fatal; other failures are.
+        if sw is not None or result.error_category == "http":
+            if sw is not None:
+                # Assumption: Swagger/OpenAPI `info.version` may reflect the product version.
+                info = sw.data.get("info") if isinstance(sw.data, dict) else None
+                if isinstance(info, dict) and isinstance(info.get("version"), str):
+                    version = info["version"]
+            else:
+                result.error_category = None
+            pk = await step("list_packages", self.list_packages(expand=False))
+            result.ok = pk is not None
+            if pk is not None:
+                result.error_category = None
+        result.server_version = version
+        return result

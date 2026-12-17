@@ -1,0 +1,116 @@
+import { createContext, memo, useContext } from "react";
+import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
+import {
+  AlertTriangle, Bell, Box, Braces, Coffee, FileJson, FileText, GitBranch, HelpCircle, Package,
+  Plug, Waypoints, Zap, ChevronDown, ChevronRight, type LucideIcon,
+} from "lucide-react";
+import type { GraphNode } from "../../api/graphTypes";
+import { ASSET_TYPE_LABEL } from "./graphStyle";
+
+export type Emphasis = "none" | "selected" | "upstream" | "downstream" | "dim";
+export type GraphNodeData = { node: GraphNode; emphasis: Emphasis; dir: "RIGHT" | "DOWN" } & Record<string, unknown>;
+export type FlowNode = Node<GraphNodeData>;
+
+export interface GraphActions {
+  togglePackage: (name: string, expanded: boolean) => void;
+}
+export const GraphActionsContext = createContext<GraphActions>({ togglePackage: () => {} });
+
+export const ASSET_ICON: Record<string, LucideIcon> = {
+  flow: GitBranch, java: Coffee, adapter_service: Plug, adapter_notification: Bell,
+  document_type: FileText, rest_descriptor: Waypoints, schema: Braces, trigger: Zap, other: Box,
+};
+export const assetIcon = (t?: string): LucideIcon => ASSET_ICON[t ?? "other"] ?? FileJson;
+
+const RING: Record<Emphasis, string> = {
+  none: "border-line", selected: "border-accent ring-1 ring-accent",
+  upstream: "border-amber-400/70", downstream: "border-emerald-400/70", dim: "border-line opacity-30",
+};
+
+function Handles({ dir }: { dir: "RIGHT" | "DOWN" }) {
+  const [t, s] = dir === "RIGHT" ? [Position.Left, Position.Right] : [Position.Top, Position.Bottom];
+  const cls = "!h-1.5 !w-1.5 !border-0 !bg-muted";
+  return (
+    <>
+      <Handle type="target" position={t} className={cls} />
+      <Handle type="source" position={s} className={cls} />
+    </>
+  );
+}
+
+export function CoverageBar({ value }: { value: number }) {
+  const pct = Math.round(value * 100);
+  const color = value >= 0.9 ? "bg-emerald-400" : value >= 0.6 ? "bg-amber-400" : "bg-red-400";
+  return (
+    <div className="flex items-center gap-1.5" title={`Dependency coverage ${pct}%`}>
+      <div className="h-1 w-14 overflow-hidden rounded bg-line">
+        <div data-testid="coverage-fill" className={`h-full ${color}`} style={{ width: `${pct}%` }} />
+      </div>
+      <span className="font-mono text-[10px] text-muted">{pct}%</span>
+    </div>
+  );
+}
+
+export const PackageNode = memo(function PackageNode({ data }: NodeProps<FlowNode>) {
+  const { node, emphasis, dir } = data;
+  const { togglePackage } = useContext(GraphActionsContext);
+  const name = node.package;
+  return (
+    <div data-testid="node-package" className={`w-[190px] rounded-md border bg-panel px-2.5 py-2 text-xs ${RING[emphasis]}`}>
+      <Handles dir={dir} />
+      <div className="flex items-center gap-1.5">
+        <Package size={14} className="shrink-0 text-accent" />
+        <span className="truncate font-medium" title={name}>{node.label}</span>
+        {node.expandable && (
+          <button
+            aria-label={node.expanded ? `Collapse ${name}` : `Expand ${name}`}
+            className="nodrag ml-auto rounded p-0.5 text-muted hover:bg-line hover:text-ink"
+            onClick={(e) => { e.stopPropagation(); togglePackage(name, !node.expanded); }}
+          >
+            {node.expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          </button>
+        )}
+      </div>
+      {node.coverage !== undefined && <div className="mt-1.5"><CoverageBar value={node.coverage} /></div>}
+    </div>
+  );
+});
+
+export const AssetNode = memo(function AssetNode({ data }: NodeProps<FlowNode>) {
+  const { node, emphasis, dir } = data;
+  const Icon = assetIcon(node.asset_type);
+  const err = node.extraction_status === "error" || node.extraction_status === "partial";
+  return (
+    <div data-testid="node-asset" data-asset-type={node.asset_type ?? "other"}
+      className={`w-[190px] rounded-md border bg-surface px-2.5 py-1.5 text-xs ${RING[emphasis]}`}>
+      <Handles dir={dir} />
+      <div className="flex items-center gap-1.5">
+        <Icon size={13} className="shrink-0 text-muted" aria-hidden />
+        <span className="truncate" title={`${node.package}.${node.label}`}>{node.label}</span>
+        {err && (
+          <span title={`Extraction ${node.extraction_status}`} className="ml-auto">
+            <AlertTriangle size={12} className={node.extraction_status === "error" ? "text-red-400" : "text-amber-400"} />
+          </span>
+        )}
+      </div>
+      <div className="truncate pl-[19px] text-[10px] text-muted">{ASSET_TYPE_LABEL[node.asset_type ?? "other"] ?? node.asset_type}</div>
+    </div>
+  );
+});
+
+export const UnresolvedNode = memo(function UnresolvedNode({ data }: NodeProps<FlowNode>) {
+  const { node, emphasis, dir } = data;
+  return (
+    <div data-testid="node-unresolved"
+      className={`w-[190px] rounded-md border border-dashed bg-surface px-2.5 py-1.5 text-xs ${emphasis === "none" ? "border-red-400/70" : RING[emphasis]}`}>
+      <Handles dir={dir} />
+      <div className="flex items-center gap-1.5 text-red-300">
+        <HelpCircle size={13} className="shrink-0" aria-hidden />
+        <span className="truncate" title={node.label}>{node.label}</span>
+      </div>
+      <div className="pl-[19px] text-[10px] text-muted">Unresolved reference</div>
+    </div>
+  );
+});
+
+export const nodeTypes = { package: PackageNode, asset: AssetNode, unresolved: UnresolvedNode };

@@ -1,0 +1,77 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { vi } from "vitest";
+import { selectionStore } from "../../stores/selectionStore";
+import EntityDetails from "./index";
+
+const base = {
+  id: "a1", instance_id: "i", package_name: "P", qualified_name: "ns:thing", namespace_path: "ns", name: "thing", asset_type: "flow",
+  subtype: null, display_name: null, description: "Does things", visibility: null, deprecated: false, version: "2.1", tags: ["t1"],
+  checksum: "abc123", first_discovered_at: null, last_scanned_at: null, last_modified_at: null, extraction_status: "ok",
+  extraction_error: null, references_error: null, dependents_error: null,
+};
+const dep = (id: string, target: string | null, confidence: string, extra = {}) => ({
+  id, source_asset_id: "a1", target_asset_id: target, source_package: "P", target_package: "P", target_ref: null,
+  relationship_type: "references", discovery_method: confidence, evidence_source: null, confidence,
+  resolution_status: target ? "resolved" : "unresolved", extracted_at: null, evidence: null, ...extra,
+});
+
+function stub(asset: object, out: unknown, inc: unknown) {
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.includes("/outgoing")) return typeof out === "number" ? new Response("x", { status: out }) : new Response(JSON.stringify(out));
+    if (url.includes("/incoming")) return new Response(JSON.stringify(inc));
+    const m = /\/api\/assets\/(.+)$/.exec(url)!;
+    const id = decodeURIComponent(m[1]);
+    if (id === "a1") return new Response(JSON.stringify(asset));
+    return new Response(JSON.stringify({ ...base, id, name: `n-${id}`, qualified_name: `ns:n-${id}` }));
+  }));
+}
+const mount = () => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><EntityDetails /></QueryClientProvider>);
+
+beforeEach(() => selectionStore.reset());
+afterEach(() => vi.unstubAllGlobals());
+
+test("empty state", () => {
+  stub(base, { items: [], truncated: false }, { items: [], truncated: false });
+  mount();
+  expect(screen.getByText(/Select an asset/)).toBeInTheDocument();
+});
+
+test("renders metadata and dependencies with confidence; inferred is never shown as confirmed", async () => {
+  stub(base, { items: [dep("d1", "b1", "server_reported"), dep("d2", "b2", "inferred"), dep("d3", null, "unresolved", { target_ref: "ext:thing" })], truncated: false },
+    { items: [dep("d4", "a1", "static", { source_asset_id: "c1" })], truncated: false });
+  selectionStore.focusAsset("a1");
+  mount();
+  expect(await screen.findByText("Does things")).toBeInTheDocument();
+  expect(screen.getByText("2.1")).toBeInTheDocument();
+  expect(screen.getByText("abc123")).toBeInTheDocument();
+  const deps = await screen.findByRole("region", { name: "Dependencies" });
+  expect(await within(deps).findByText("n-b1")).toBeInTheDocument();
+  expect(within(deps).getByText("server reported")).toBeInTheDocument();
+  expect(within(deps).getByText("inferred")).toBeInTheDocument();
+  expect(within(deps).queryAllByText("server reported")).toHaveLength(1);
+  expect(within(deps).getByText("ext:thing")).toBeInTheDocument();
+  const dents = screen.getByRole("region", { name: "Dependents" });
+  expect(await within(dents).findByText("n-c1")).toBeInTheDocument();
+  // click-to-navigate
+  (await within(deps).findByText("n-b1")).click();
+  expect(selectionStore.getState().activeAssetId).toBe("b1");
+});
+
+test("shows extraction, references and dependents errors and warns that empty is not absence", async () => {
+  stub({ ...base, extraction_status: "error", extraction_error: "bad ndf", references_error: "refs 403", dependents_error: "deps 500" },
+    { items: [], truncated: false }, { items: [], truncated: false });
+  selectionStore.focusAsset("a1");
+  mount();
+  expect(await screen.findByText("bad ndf")).toBeInTheDocument();
+  expect(screen.getByText("refs 403")).toBeInTheDocument();
+  expect(screen.getByText("deps 500")).toBeInTheDocument();
+  await waitFor(() => expect(screen.getAllByText(/absence is not evidence/)).toHaveLength(2));
+});
+
+test("dependency fetch failure is surfaced", async () => {
+  stub(base, 500, { items: [], truncated: false });
+  selectionStore.focusAsset("a1");
+  mount();
+  expect(await screen.findByText(/Failed to load dependencies/)).toBeInTheDocument();
+});
