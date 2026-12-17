@@ -80,7 +80,7 @@ export function toPayload(d: InstanceDraft): InstanceIn {
   const body: InstanceIn = {
     name: d.name.trim(), host: d.host.trim(), port: Number(d.port), protocol: d.protocol, username: d.username.trim(),
     verify_tls: d.verifyTls, ca_bundle_path: d.caBundlePath.trim() || null, timeout_s: Number(d.timeoutS),
-    scan_config: d.baseScanConfig,
+    scan_config: d.baseScanConfig ?? {},
   };
   if (d.credentialEnv.trim()) body.credential_env = d.credentialEnv.trim();
   else if (d.password) body.password = d.password;

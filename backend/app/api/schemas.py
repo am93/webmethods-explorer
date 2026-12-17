@@ -34,6 +34,11 @@ class InstanceIn(BaseModel):
     # Alternative to password: name of an env var holding it (keyring-less hosts).
     credential_env: str | None = Field(default=None, max_length=200)
 
+    @field_validator("scan_config", mode="before")
+    @classmethod
+    def _null_scan_config(cls, v: Any) -> Any:
+        return {} if v is None else v
+
     @field_validator("name", "username")
     @classmethod
     def _strip(cls, v: str) -> str:

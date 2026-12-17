@@ -291,3 +291,11 @@ def test_search_falls_back_without_trigram_table(client, seeded):
         c.exec_driver_sql("DROP TABLE asset_fts_trigram")
     r = search(client, q="rderLin", instance_id=seeded["a"])
     assert [i["name"] for i in r["items"]] == ["getOrderLines"]
+
+
+def test_null_scan_config_is_accepted_as_empty(client, store):
+    body = inst_body()
+    body["scan_config"] = None
+    r = client.post("/api/instances", json=body)
+    assert r.status_code in (200, 201), r.text
+    assert r.json()["scan_config"] == {}
