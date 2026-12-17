@@ -34,8 +34,12 @@ def _wrap(exc: ISError) -> SourceError:
 class ISInventorySource:
     evidence_source = "pub.assets:getPackageAssetsWithFilter"  # UNVERIFIED service name usage
 
-    def __init__(self, config: ISConnectorConfig, connector: ISConnector | None = None):
+    def __init__(
+        self, config: ISConnectorConfig, connector: ISConnector | None = None, expand_packages: bool = False
+    ):
         self._connector = connector or ISConnector(config)
+        # The expanded listing is one very large response on big servers; names-only by default.
+        self._expand_packages = expand_packages
         self._warnings: list[str] = []
 
     async def __aenter__(self) -> ISInventorySource:
@@ -51,7 +55,8 @@ class ISInventorySource:
 
     async def list_packages(self) -> list[PackageInfo]:
         try:
-            return is_parsing.parse_packages((await self._connector.list_packages(expand=True)).data)
+            result = await self._connector.list_packages(expand=self._expand_packages)
+            return is_parsing.parse_packages(result.data)
         except ISError as exc:
             raise _wrap(exc) from None
 

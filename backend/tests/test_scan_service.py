@@ -365,3 +365,53 @@ async def test_listing_activity_is_persisted_and_listing_times_out(tmp_path):
         assert s.get(Scan, sid).status == "failed"
         err = s.scalars(select(ScanError).where(ScanError.scan_id == sid)).first()
         assert err is not None and err.category == "timeout"
+
+
+async def test_cancel_aborts_inflight_call_from_another_thread(tmp_path):
+    """Cancel must interrupt a server call that is already waiting, even when requested from a worker thread."""
+    import asyncio
+    import threading
+
+    from app.database.database import create_db_engine, make_session_factory, run_migrations
+    from app.database.models import IntegrationServerInstance, Scan
+    from app.services.scan_service import ScanManager
+
+    class Hang:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def list_packages(self):
+            await asyncio.sleep(60)
+
+    engine = create_db_engine(tmp_path / "c.db")
+    run_migrations(engine)
+    sf = make_session_factory(engine)
+    with sf() as s:
+        inst = IntegrationServerInstance(name="x", host="h", port=1, protocol="http", username="u", scan_config={})
+        s.add(inst)
+        s.commit()
+        iid = inst.id
+    mgr = ScanManager(sf, lambda _i: Hang())
+    sid = await mgr.start(iid, "full")
+    await asyncio.sleep(0.2)  # now blocked inside list_packages
+    t = threading.Thread(target=mgr.request_cancel, args=(sid,))
+    t.start()
+    await asyncio.wait_for(mgr.wait(sid), 5)  # would take 60s if the call were not aborted
+    t.join()
+    with sf() as s:
+        assert s.get(Scan, sid).status == "cancelled"
+
+
+def test_package_include_exclude_patterns():
+    from app.scanner.inventory_source import PackageInfo
+    from app.services.scan_service import _filter_packages
+
+    pk = [PackageInfo(name=n) for n in ("WmPublic", "WmART", "AcmeOrders", "AcmeCore", "Other")]
+    names = lambda r: [p.name for p in r]  # noqa: E731
+    assert names(_filter_packages(pk, {})) == ["WmPublic", "WmART", "AcmeOrders", "AcmeCore", "Other"]
+    assert names(_filter_packages(pk, {"packages_exclude": ["Wm*"]})) == ["AcmeOrders", "AcmeCore", "Other"]
+    assert names(_filter_packages(pk, {"packages_include": "Acme*"})) == ["AcmeOrders", "AcmeCore"]
+    assert names(_filter_packages(pk, {"packages_include": ["Acme*"], "packages_exclude": ["*Core"]})) == ["AcmeOrders"]

@@ -108,6 +108,14 @@ export default function InstanceForm({ instance, onDone, onCancel }: { instance?
               <input className={input} inputMode="numeric" value={draft.timeoutS} onChange={(e) => set("timeoutS", e.target.value)} />
             </Field>
           </div>
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="Scan only packages (optional)" hint="Comma-separated patterns, e.g. Acme*, Billing*">
+              <input className={`${input} font-mono`} value={draft.packagesInclude} onChange={(e) => set("packagesInclude", e.target.value)} />
+            </Field>
+            <Field label="Skip packages (optional)" hint="e.g. Wm*, Default — useful on very large servers">
+              <input className={`${input} font-mono`} value={draft.packagesExclude} onChange={(e) => set("packagesExclude", e.target.value)} />
+            </Field>
+          </div>
           <label className="flex items-center gap-2 text-xs">
             <input type="checkbox" checked={draft.verifyTls} onChange={(e) => set("verifyTls", e.target.checked)} /> Verify TLS certificate
           </label>

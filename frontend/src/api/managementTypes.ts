@@ -42,6 +42,8 @@ export interface ScanProgress {
   packages_done: number;
   current_package: string | null;
   activity?: string | null;
+  in_progress?: string[];
+  updated_at?: string | null;
 }
 
 export interface ScanOut {

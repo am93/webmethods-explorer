@@ -120,3 +120,13 @@ test("test connection success shows server version", async () => {
   expect(await screen.findByText("Connection OK")).toBeInTheDocument();
   expect(screen.getByText(/Server 11.1/)).toBeInTheDocument();
 });
+
+test("package include/exclude patterns round-trip into scan_config and never leak when empty", () => {
+  const d = { ...draftFromInstance(instance), packagesInclude: "Acme*, Billing*", packagesExclude: " Wm* " };
+  expect(toPayload(d).scan_config).toMatchObject({ packages_include: ["Acme*", "Billing*"], packages_exclude: ["Wm*"] });
+  const back = draftFromInstance({ ...instance, scan_config: toPayload(d).scan_config });
+  expect(back.packagesInclude).toBe("Acme*, Billing*");
+  const cleared = toPayload({ ...back, packagesInclude: "", packagesExclude: "" }).scan_config;
+  expect(cleared).not.toHaveProperty("packages_include");
+  expect(cleared).not.toHaveProperty("packages_exclude");
+});

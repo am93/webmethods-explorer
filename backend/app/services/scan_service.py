@@ -20,11 +20,13 @@ Semantics (see docs/API_CONTRACT.md "Scans"):
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import inspect
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -107,7 +109,7 @@ def default_source_factory(app: FastAPI) -> SourceFactory:
             # Opt-in only: read-only behaviour of the pub.assets services is UNVERIFIED.
             enable_unverified_invokes=bool(cfg.get("enable_unverified_invokes", False)),
         )  # fmt: skip
-        return ISInventorySource(config)
+        return ISInventorySource(config, expand_packages=bool(cfg.get("expand_packages", False)))
 
     return build
 
@@ -446,6 +448,10 @@ class _Run:
     current_package: str | None = None
     phase: str = "queued"
     activity: str | None = None
+    activity_since: float = 0.0
+    in_progress: set[str] = field(default_factory=set)
+    loop: asyncio.AbstractEventLoop | None = None
+    heartbeat: asyncio.Task | None = None
     failures: int = 0
     successes: int = 0
     seen: set[tuple[str, str, str]] = field(default_factory=set)
@@ -454,9 +460,13 @@ class _Run:
 
     @property
     def progress(self) -> dict[str, Any]:
+        activity = self.activity
+        if activity:
+            activity = f"{activity} - {int(time.monotonic() - self.activity_since)}s"
         return {"phase": self.phase, "packages_total": self.packages_total,
                 "packages_done": self.packages_done, "current_package": self.current_package,
-                "activity": self.activity}  # fmt: skip
+                "in_progress": sorted(self.in_progress), "activity": activity,
+                "updated_at": datetime.now(UTC).isoformat()}  # fmt: skip
 
 
 def _category(exc: BaseException) -> str:
@@ -470,6 +480,23 @@ def _category(exc: BaseException) -> str:
     if cat == "extraction":
         return "extraction"
     return "api"
+
+
+def _filter_packages(packages: list[PackageInfo], cfg: dict[str, Any]) -> list[PackageInfo]:
+    """Apply scan_config ``packages_include`` / ``packages_exclude`` (fnmatch patterns, case-sensitive)."""
+    def pats(key: str) -> list[str]:
+        v = cfg.get(key) or []
+        return [str(x) for x in ([v] if isinstance(v, str) else v) if str(x).strip()]
+
+    inc, exc = pats("packages_include"), pats("packages_exclude")
+    out = []
+    for p in packages:
+        if inc and not any(fnmatch.fnmatchcase(p.name, g) for g in inc):
+            continue
+        if any(fnmatch.fnmatchcase(p.name, g) for g in exc):
+            continue
+        out.append(p)
+    return out
 
 
 def _retryable(exc: BaseException) -> bool:
@@ -513,6 +540,7 @@ class ScanManager:
             self._runs.pop(instance_id, None)
             raise
         run = _Run(scan_id, instance, kind, package if kind == "package" else None)
+        run.loop = asyncio.get_running_loop()
         self._runs[instance_id] = run
         self._by_scan[scan_id] = run
         run.task = asyncio.create_task(self._run(run), name=f"scan-{scan_id}")
@@ -522,7 +550,18 @@ class ScanManager:
         run = self._by_scan.get(scan_id)
         if run is None:
             raise ScanNotActiveError(scan_id)
-        run.cancel.set()
+
+        def _apply() -> None:
+            run.cancel.set()  # wakes the race in _guarded, aborting any in-flight server call
+            run.phase = "cancelling"
+            self._set_activity(run, "cancel requested - aborting in-flight server calls")
+            asyncio.ensure_future(self._persist_activity(run))
+
+        # Called from a FastAPI worker thread: asyncio primitives are not thread-safe.
+        if run.loop is not None and run.loop.is_running():
+            run.loop.call_soon_threadsafe(_apply)
+        else:
+            _apply()
 
     def is_active(self, instance_id: str) -> bool:
         return instance_id in self._runs
@@ -554,20 +593,49 @@ class ScanManager:
         for i in range(attempts):
             if run.cancel.is_set():
                 raise asyncio.CancelledError  # caught as cooperative cancel by callers
-            run.activity = f"{label} (attempt {i + 1}/{attempts})"
+            self._set_activity(run, f"{label} (attempt {i + 1}/{attempts})")
             await self._persist_activity(run)
             try:
-                return await asyncio.wait_for(call(), timeout)
+                return await self._race(run, call, timeout)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 if i == attempts - 1 or not _retryable(exc):
                     raise
-                run.activity = f"{label} failed ({type(exc).__name__}); retrying"
+                self._set_activity(run, f"{label} failed ({type(exc).__name__}); retrying")
                 await self._persist_activity(run)
                 log.warning("scan %s: %s failed (%s); retry %d", run.scan_id, label, exc, i + 1)
                 await asyncio.sleep(self.backoff_s * (2**i))
         raise AssertionError("unreachable")
+
+    @staticmethod
+    def _set_activity(run: _Run, text: str | None) -> None:
+        run.activity = text
+        run.activity_since = time.monotonic()
+
+    @staticmethod
+    async def _race(run: _Run, call: Callable[[], Awaitable[T]], timeout: float) -> T:
+        """Await ``call`` but give up immediately on cancel request, or after ``timeout`` seconds."""
+        work = asyncio.ensure_future(call())
+        stop = asyncio.ensure_future(run.cancel.wait())
+        try:
+            done, _ = await asyncio.wait({work, stop}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+            if work in done:
+                return work.result()
+            if stop in done:
+                raise asyncio.CancelledError  # callers treat this as cooperative cancel
+            raise TimeoutError(f"no response from the server within {timeout:g}s")
+        finally:
+            for t in (work, stop):
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(work, stop, return_exceptions=True)
+
+    async def _heartbeat(self, run: _Run) -> None:
+        """Refresh persisted progress every few seconds so the UI can tell 'waiting' from 'dead'."""
+        while True:
+            await asyncio.sleep(3)
+            await self._persist_activity(run)
 
     async def _make_source(self, instance: IntegrationServerInstance) -> InventorySource:
         src = self.source_factory(instance)
@@ -580,9 +648,12 @@ class ScanManager:
         try:
             await self._db(_write_scan, self.sf, run.scan_id, status="running", started_at=utcnow(),
                            progress=run.progress)  # fmt: skip
+            run.heartbeat = asyncio.create_task(self._heartbeat(run))
             status = await self._execute(run)
         except asyncio.CancelledError:
             # task cancelled by shutdown(): leave a truthful terminal state
+            if run.heartbeat:
+                run.heartbeat.cancel()
             _write_scan(self.sf, run.scan_id, run.counters, status="interrupted", complete=False,
                         ended_at=utcnow(), progress=run.progress)  # fmt: skip
             raise
@@ -593,8 +664,12 @@ class ScanManager:
             await self._db(_add_errors, self.sf, run.scan_id, iid, [err])
             status = "failed"
         try:
+            if run.heartbeat:
+                run.heartbeat.cancel()
             complete = status == "succeeded" and run.kind == "full"
             run.phase = "done"
+            run.activity = None
+            run.in_progress.clear()
             await self._db(_write_scan, self.sf, run.scan_id, run.counters, status=status, complete=complete,
                            ended_at=utcnow(), progress=run.progress)  # fmt: skip
         finally:
@@ -629,6 +704,7 @@ class ScanManager:
                     REGISTRY.observe(types)
                 except Exception as exc:  # noqa: BLE001 - informational only
                     log.warning("asset type listing failed: %s", exc)
+                packages = _filter_packages(packages, cfg)
                 if run.kind == "package":
                     packages = [p for p in packages if p.name == run.package]
                     if not packages:
@@ -700,6 +776,7 @@ class ScanManager:
             if run.cancel.is_set():
                 return
             run.current_package = info.name
+            run.in_progress.add(info.name)
             try:
                 known = await self._db(_load_known_checksums, self.sf, iid, info.name)
                 guard = lambda call, label: self._guarded(run, call, label)  # noqa: E731
@@ -729,6 +806,7 @@ class ScanManager:
                                [ErrorRec(_category(exc), f"{type(exc).__name__}: {exc}"[:2000],
                                          package_name=info.name, phase="package")])  # fmt: skip
             finally:
+                run.in_progress.discard(info.name)
                 run.packages_done += 1
                 try:
                     await self._persist_state(run)

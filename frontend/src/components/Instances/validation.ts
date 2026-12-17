@@ -14,6 +14,9 @@ export interface InstanceDraft {
   caBundlePath: string;
   timeoutS: string;
   fixtureDir: string;
+  /** Comma-separated glob patterns (e.g. `Acme*`); stored in scan_config.packages_include/exclude. */
+  packagesInclude: string;
+  packagesExclude: string;
   /** scan_config of the instance being edited, preserved when not a fixture. */
   baseScanConfig: Record<string, unknown> | null;
 }
@@ -23,7 +26,8 @@ export const FIXTURE_HOST = "fixture.local";
 export function emptyDraft(): InstanceDraft {
   return {
     name: "", source: "is", protocol: "http", host: "", port: "5555", username: "Administrator", password: "",
-    credentialEnv: "", verifyTls: true, caBundlePath: "", timeoutS: "30", fixtureDir: "", baseScanConfig: null,
+    credentialEnv: "", verifyTls: true, caBundlePath: "", timeoutS: "30", fixtureDir: "",
+    packagesInclude: "", packagesExclude: "", baseScanConfig: null,
   };
 }
 
@@ -42,9 +46,18 @@ export function draftFromInstance(i: InstanceOut): InstanceDraft {
     caBundlePath: i.ca_bundle_path ?? "",
     timeoutS: String(i.timeout_s),
     fixtureDir: fixture && typeof cfg?.fixture_dir === "string" ? cfg.fixture_dir : "",
+    packagesInclude: fixture ? "" : patternsToText(cfg?.packages_include),
+    packagesExclude: fixture ? "" : patternsToText(cfg?.packages_exclude),
     baseScanConfig: fixture ? null : cfg,
   };
 }
+
+function patternsToText(v: unknown): string {
+  if (typeof v === "string") return v;
+  return Array.isArray(v) ? v.filter((x) => typeof x === "string").join(", ") : "";
+}
+
+const textToPatterns = (s: string) => s.split(",").map((x) => x.trim()).filter(Boolean);
 
 export type DraftErrors = Partial<Record<keyof InstanceDraft, string>>;
 
@@ -70,6 +83,15 @@ export function validateDraft(d: InstanceDraft, ctx: { editing: boolean }): Draf
   return e;
 }
 
+function scanConfigFor(d: InstanceDraft): Record<string, unknown> {
+  const cfg: Record<string, unknown> = { ...(d.baseScanConfig ?? {}) };
+  const inc = textToPatterns(d.packagesInclude);
+  const exc = textToPatterns(d.packagesExclude);
+  if (inc.length) cfg.packages_include = inc; else delete cfg.packages_include;
+  if (exc.length) cfg.packages_exclude = exc; else delete cfg.packages_exclude;
+  return cfg;
+}
+
 export function toPayload(d: InstanceDraft): InstanceIn {
   if (d.source === "fixture") {
     return {
@@ -80,7 +102,7 @@ export function toPayload(d: InstanceDraft): InstanceIn {
   const body: InstanceIn = {
     name: d.name.trim(), host: d.host.trim(), port: Number(d.port), protocol: d.protocol, username: d.username.trim(),
     verify_tls: d.verifyTls, ca_bundle_path: d.caBundlePath.trim() || null, timeout_s: Number(d.timeoutS),
-    scan_config: d.baseScanConfig ?? {},
+    scan_config: scanConfigFor(d),
   };
   if (d.credentialEnv.trim()) body.credential_env = d.credentialEnv.trim();
   else if (d.password) body.password = d.password;

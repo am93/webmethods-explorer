@@ -16,10 +16,30 @@ const COUNTERS: [keyof ScanOut, string][] = [
   ["unresolved_references", "Unresolved"], ["extraction_errors", "Extraction errors"], ["api_errors", "API errors"],
 ];
 
+function useNow(enabled: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!enabled) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [enabled]);
+  return now;
+}
+
+const fmtElapsed = (ms: number) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+};
+
 function ScanDetail({ scan }: { scan: ScanOut }) {
   const cancel = useCancelScan();
   const active = isActive(scan);
+  const now = useNow(active);
   const p = scan.progress;
+  const cancelling = active && (cancel.isSuccess || p?.phase === "cancelling");
+  const elapsed = scan.started_at ? now - new Date(scan.started_at).getTime() : null;
+  const sinceUpdate = p?.updated_at ? now - new Date(p.updated_at).getTime() : null;
+  const stale = sinceUpdate !== null && sinceUpdate > 20_000;
   const pct = p && p.packages_total > 0 ? Math.round((p.packages_done / p.packages_total) * 100) : 0;
   const hasErrors = scan.extraction_errors + scan.api_errors > 0;
   return (
@@ -27,10 +47,13 @@ function ScanDetail({ scan }: { scan: ScanOut }) {
       <div className="mb-2 flex items-center gap-2">
         <ScanStatusBadge status={scan.status} />
         <span className="text-xs">{scan.kind}{scan.target_package ? `: ${scan.target_package}` : ""} scan</span>
-        <span className="text-[11px] text-muted">{fmtTime(scan.started_at)} - {fmtDuration(scan.duration_s)}</span>
+        <span className="text-[11px] text-muted">
+          {fmtTime(scan.started_at)} - {active && elapsed !== null ? `running ${fmtElapsed(elapsed)}` : fmtDuration(scan.duration_s)}
+        </span>
         {active && (
-          <button className={`${btn} ml-auto`} disabled={cancel.isPending} onClick={() => cancel.mutate(scan.id)}>
-            <Ban size={12} /> Cancel scan
+          <button className={`${btn} ml-auto`} disabled={cancel.isPending || cancelling} onClick={() => cancel.mutate(scan.id)}>
+            {cancelling || cancel.isPending ? <Loader2 size={12} className="animate-spin" /> : <Ban size={12} />}
+            {cancelling || cancel.isPending ? "Cancelling…" : "Cancel scan"}
           </button>
         )}
       </div>
@@ -40,9 +63,26 @@ function ScanDetail({ scan }: { scan: ScanOut }) {
           <div role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} className="h-1.5 overflow-hidden rounded bg-line">
             <div className="h-full bg-accent transition-all" style={{ width: `${pct}%` }} />
           </div>
-          <div className="mt-1 text-[11px] text-muted">
-            {p ? `${p.phase}: ${p.packages_done}/${p.packages_total} packages${p.current_package ? ` (${p.current_package})` : ""}${p.activity ? ` · ${p.activity}` : ""}` : "Waiting to start…"}
+          <div className="mt-1 text-[11px] text-muted" data-testid="scan-status-line">
+            {p
+              ? `${p.phase}: ${p.packages_done}/${p.packages_total} packages${p.activity ? ` · ${p.activity}` : ""}`
+              : "Waiting to start…"}
           </div>
+          {!!p?.in_progress?.length && (
+            <div className="mt-0.5 text-[11px] text-muted">
+              Working on: <span className="font-mono text-ink">{p.in_progress.slice(0, 6).join(", ")}{p.in_progress.length > 6 ? ` +${p.in_progress.length - 6} more` : ""}</span>
+            </div>
+          )}
+          {cancelling && (
+            <div role="status" className="mt-1 text-[11px] text-amber-300">
+              Cancel requested. Aborting in-flight server calls; already-saved packages are kept and nothing will be marked removed.
+            </div>
+          )}
+          {stale && !cancelling && (
+            <div role="alert" className="mt-1 text-[11px] text-amber-300">
+              No progress update for {fmtElapsed(sinceUpdate!)}. The server may be slow or unresponsive.
+            </div>
+          )}
         </div>
       )}
       <dl className="grid grid-cols-3 gap-2 text-xs">

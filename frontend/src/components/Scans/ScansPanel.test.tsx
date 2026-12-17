@@ -85,3 +85,28 @@ test("package scan sends the chosen package", async () => {
   fireEvent.click(screen.getByRole("button", { name: /Start scan/ }));
   await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ instance_id: "i1", kind: "package", package: "PkgB" }));
 });
+
+test("cancel gives immediate feedback and shows live status details", async () => {
+  const running: ScanOut = {
+    ...base,
+    progress: {
+      phase: "scanning", packages_total: 4, packages_done: 1, current_package: "A",
+      in_progress: ["A", "B"], activity: "list_package_assets (attempt 1/3) - 12s", updated_at: new Date().toISOString(),
+    },
+  };
+  let cancelled = false;
+  stubFetch((r) => {
+    if (r.path === "/api/instances") return [instance];
+    if (r.method === "POST" && r.path.endsWith("/cancel")) { cancelled = true; return running; }
+    if (r.path.startsWith("/api/scans?")) return { items: [running], total: 1, limit: 25, offset: 0 };
+    if (r.path.startsWith("/api/scans/s1")) return running;
+    return {};
+  });
+  renderWithClient(<ScansPanel initialInstanceId="i1" onClose={() => {}} />);
+  expect(await screen.findByText(/list_package_assets \(attempt 1\/3\)/)).toBeInTheDocument();
+  expect(screen.getByText("A, B")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /Cancel scan/ }));
+  await waitFor(() => expect(cancelled).toBe(true));
+  expect(await screen.findByRole("button", { name: /Cancelling/ })).toBeDisabled();
+  expect(await screen.findByRole("status")).toHaveTextContent(/Cancel requested/);
+});
