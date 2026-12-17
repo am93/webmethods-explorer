@@ -27,7 +27,7 @@ def make_source(seen):
             return httpx.Response(201, json=PACKAGE_ASSETS)
         return httpx.Response(404)
 
-    cfg = ISConnectorConfig(host="h", port=1, protocol="http", username="u", password=SecretStr("p"), max_retries=0)
+    cfg = ISConnectorConfig(host="h", port=1, protocol="http", username="u", password=SecretStr("p"), max_retries=0, min_interval_s=0)
     return ISInventorySource(cfg, connector=ISConnector(cfg, transport=httpx.MockTransport(handler)))
 
 
@@ -88,7 +88,8 @@ def chunk_source(seen, fail_types=(), single_fails=True):
         items = [dict(a, references=[f"x:{t}"], dependents=[]) for a in BASE["assets"] if a["type"] == t]
         return httpx.Response(201, json={"assets": items})
 
-    cfg = ISConnectorConfig(host="h", port=1, protocol="http", username="u", password=SecretStr("p"), max_retries=3)
+    cfg = ISConnectorConfig(host="h", port=1, protocol="http", username="u", password=SecretStr("p"), max_retries=3,
+                            min_interval_s=0, timeout_cooldown_s=0, breaker_cooldown_s=0)
     return ISInventorySource(cfg, connector=ISConnector(cfg, transport=httpx.MockTransport(handler)), asset_timeout_s=5)
 
 

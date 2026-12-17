@@ -77,3 +77,11 @@ Still unverified: paging (none documented; asset lists were small), `pub.assets`
 - `asset_timeout_s` (default 60) - timeout of one package-asset request.
 - `chunk_dependencies`: `auto` (default) = one request, and if it times out / fails, list the package without dependencies and then fetch dependencies one **asset type** at a time (`{"assetType":[T],"includeDependency":true}`); `always` = skip the first attempt; `never` = fail the package instead.
 A type chunk that still fails leaves exactly its assets with `referencesError`/`dependentsError` set (never an empty "no dependencies").
+
+### Load on the server (politeness)
+Every request of a scan goes through one limiter in the connector (retries and chunk fallbacks included):
+- one request in flight (`max_concurrent_requests`, default 1, max 8) and package concurrency 1 (`concurrency`, default 1; was 4);
+- at least `request_interval_s` (default 0.5 s) between the start of two requests;
+- after a timeout: `timeout_cooldown_s` (default 30 s) of silence, because the server keeps working on an abandoned request;
+- 3 consecutive timeouts / 5xx / connection errors trip a breaker: 90 s of silence before the next request.
+Rough cost of a full scan of 500 packages: >= 500 x (0.5 s + call time). Use `packages_exclude` (e.g. `Wm*`) to cut it.

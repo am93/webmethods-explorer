@@ -96,6 +96,12 @@ class ISConnectorConfig(BaseModel):
     backoff_max_s: float = 8.0
     # POST /invoke/... of built-in services: read-only status UNVERIFIED -> off by default.
     enable_unverified_invokes: bool = False
+    # Politeness towards a production server (every request of this connector goes through it):
+    max_concurrent: int = 1  # requests in flight at once
+    min_interval_s: float = 0.5  # minimum gap between the START of two requests
+    timeout_cooldown_s: float = 30.0  # quiet period after a timeout (the server may still be working)
+    breaker_threshold: int = 3  # consecutive timeouts/5xx/connection errors that trip the breaker
+    breaker_cooldown_s: float = 90.0  # quiet period once tripped
 
     @property
     def base_url(self) -> str:
@@ -221,6 +227,10 @@ class ISConnector:
         self._transport = transport
         self._sleep = sleep
         self._client: httpx.AsyncClient | None = None
+        self._gate = asyncio.Semaphore(max(1, config.max_concurrent))
+        self._pace_lock = asyncio.Lock()
+        self._not_before = 0.0  # loop-time before which no request may start
+        self._bad_streak = 0
 
     # -- lifecycle
     async def __aenter__(self) -> ISConnector:
@@ -274,6 +284,29 @@ class ISConnector:
                 f"{op.name!r} is an UNVERIFIED service invoke; enable_unverified_invokes is off"
             )
 
+    async def _pace(self) -> None:
+        """Wait for the minimum interval / any cooldown. Serialised so waiters queue up in order."""
+        loop = asyncio.get_running_loop()
+        async with self._pace_lock:
+            wait = self._not_before - loop.time()
+            if wait > 0:
+                await self._sleep(wait)
+            self._not_before = loop.time() + self.config.min_interval_s
+
+    def _note_outcome(self, ok: bool, *, timeout: bool = False) -> None:
+        """Back off after trouble so a struggling server is not hammered (circuit breaker)."""
+        loop = asyncio.get_running_loop()
+        if ok:
+            self._bad_streak = 0
+            return
+        self._bad_streak += 1
+        pause = self.config.timeout_cooldown_s if timeout else 0.0
+        if self._bad_streak >= self.config.breaker_threshold:
+            pause = max(pause, self.config.breaker_cooldown_s)
+            self._bad_streak = 0
+        if pause:
+            self._not_before = max(self._not_before, loop.time() + pause)
+
     async def _send(
         self, op: Operation, path: str, params=None, json_body=None, *,
         timeout_s: float | None = None, retries: int | None = None,
@@ -286,17 +319,22 @@ class ISConnector:
         last: ISError | None = None
         for attempt in range(attempts):
             try:
-                resp = await self._client.request(
-                    op.method, path, params=params, json=json_body, timeout=per_call
-                )
+                async with self._gate:
+                    await self._pace()
+                    resp = await self._client.request(
+                        op.method, path, params=params, json=json_body, timeout=per_call
+                    )
             except httpx.TimeoutException:
+                self._note_outcome(False, timeout=True)
                 last = ISTimeoutError(f"{op.name}: timed out after {effective_timeout:g}s")
             except httpx.TransportError as exc:
+                self._note_outcome(False)
                 if any(isinstance(e, ssl.SSLError) for e in _chain(exc)) or "CERTIFICATE_VERIFY" in str(exc):
                     raise ISTLSError(self._scrub(f"{op.name}: TLS failure: {exc}")) from None
                 last = ISNetworkError(self._scrub(f"{op.name}: network error: {type(exc).__name__}"))
             else:
                 code = resp.status_code
+                self._note_outcome(code < 500)
                 log.debug("IS %s %s -> %s", op.method, path, code)
                 if code == 401:
                     raise ISAuthError(f"{op.name}: authentication failed (401)", status_code=401)

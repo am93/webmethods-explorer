@@ -21,6 +21,9 @@ PW = "s3cr3t-P@ssw0rd"
 
 
 def make(handler, **kw):
+    kw.setdefault("min_interval_s", 0.0)  # pacing/back-off are tested separately below
+    kw.setdefault("timeout_cooldown_s", 0.0)
+    kw.setdefault("breaker_cooldown_s", 0.0)
     cfg = ISConnectorConfig(host="is.example", port=5555, protocol="http", username="admin",
                             password=PW, **kw)
     sleeps: list[float] = []
@@ -240,3 +243,51 @@ async def test_connection_swagger_404_not_fatal():
     async with make(h) as c:
         res = await c.test_connection()
     assert res.ok and res.steps[0].ok is False and res.error_category is None
+
+
+# ---- politeness: pacing, one request at a time, back-off after trouble ----------------------
+async def test_requests_are_serialised_and_paced():
+    import asyncio
+
+    inflight = peak = 0
+
+    async def slow(request):  # MockTransport allows async handlers
+        nonlocal inflight, peak
+        inflight += 1
+        peak = max(peak, inflight)
+        await asyncio.sleep(0.01)
+        inflight -= 1
+        return httpx.Response(200, json={"assetTypes": []})
+
+    async with make(slow, min_interval_s=0.2) as c:
+        await asyncio.gather(*(c.list_asset_types() for _ in range(5)))
+        sleeps = c.sleeps
+    assert peak == 1  # default max_concurrent=1 holds even when 5 callers race
+    assert len([x for x in sleeps if x > 0]) >= 4  # each later request waited for its slot
+    assert all(x <= 0.2 + 1e-6 for x in sleeps)
+
+
+async def test_timeout_triggers_a_cooldown_before_the_next_request():
+    calls = iter([httpx.ReadTimeout("slow"), httpx.Response(200, json={"assetTypes": []})])
+
+    def h(req):
+        r = next(calls)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    async with make(h, timeout_cooldown_s=30.0, max_retries=1, backoff_base_s=0.0) as c:
+        await c.list_asset_types()
+        sleeps = c.sleeps
+    assert any(25 <= x <= 30 for x in sleeps)
+
+
+async def test_breaker_pauses_after_consecutive_server_errors():
+    def h(req):
+        return httpx.Response(502)
+
+    async with make(h, max_retries=4, backoff_base_s=0.0, breaker_threshold=3, breaker_cooldown_s=90.0) as c:
+        with pytest.raises(ISHTTPError):
+            await c.list_packages()
+        sleeps = c.sleeps
+    assert any(80 <= x <= 90 for x in sleeps)  # paused for ~90s after the 3rd consecutive failure

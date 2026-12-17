@@ -108,6 +108,10 @@ def default_source_factory(app: FastAPI) -> SourceFactory:
             ca_bundle_path=instance.ca_bundle_path, timeout_s=float(instance.timeout_s),
             # Opt-in only: read-only behaviour of the pub.assets services is UNVERIFIED.
             enable_unverified_invokes=bool(cfg.get("enable_unverified_invokes", False)),
+            # Gentle on a production server: one request at a time, paced, with back-off.
+            max_concurrent=max(1, min(8, int(cfg.get("max_concurrent_requests", 1)))),
+            min_interval_s=max(0.0, float(cfg.get("request_interval_s", 0.5))),
+            timeout_cooldown_s=max(0.0, float(cfg.get("timeout_cooldown_s", 30))),
         )  # fmt: skip
         return ISInventorySource(
             config,
@@ -718,7 +722,7 @@ class ScanManager:
                 run.phase = "scanning"
                 run.activity = None
                 await self._persist_state(run)
-                sem = asyncio.Semaphore(max(1, min(16, int(cfg.get("concurrency", 4)))))
+                sem = asyncio.Semaphore(max(1, min(16, int(cfg.get("concurrency", 1)))))
                 await asyncio.gather(*(self._scan_package(run, source, p, sem) for p in packages))
                 names = {p.name for p in packages}
         except SourceError as exc:
