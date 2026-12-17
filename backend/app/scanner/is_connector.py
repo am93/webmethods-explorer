@@ -274,16 +274,23 @@ class ISConnector:
                 f"{op.name!r} is an UNVERIFIED service invoke; enable_unverified_invokes is off"
             )
 
-    async def _send(self, op: Operation, path: str, params=None, json_body=None) -> httpx.Response:
+    async def _send(
+        self, op: Operation, path: str, params=None, json_body=None, *,
+        timeout_s: float | None = None, retries: int | None = None,
+    ) -> httpx.Response:
         assert self._client is not None, "use 'async with ISConnector(...)'"
         self._check_allowed(op, path)
-        attempts = self.config.max_retries + 1
+        attempts = (self.config.max_retries if retries is None else retries) + 1
+        effective_timeout = self.config.timeout_s if timeout_s is None else timeout_s
+        per_call = httpx.Timeout(effective_timeout) if timeout_s is not None else httpx.USE_CLIENT_DEFAULT
         last: ISError | None = None
         for attempt in range(attempts):
             try:
-                resp = await self._client.request(op.method, path, params=params, json=json_body)
+                resp = await self._client.request(
+                    op.method, path, params=params, json=json_body, timeout=per_call
+                )
             except httpx.TimeoutException:
-                last = ISTimeoutError(f"{op.name}: timed out after {self.config.timeout_s}s")
+                last = ISTimeoutError(f"{op.name}: timed out after {effective_timeout:g}s")
             except httpx.TransportError as exc:
                 if any(isinstance(e, ssl.SSLError) for e in _chain(exc)) or "CERTIFICATE_VERIFY" in str(exc):
                     raise ISTLSError(self._scrub(f"{op.name}: TLS failure: {exc}")) from None
@@ -307,10 +314,13 @@ class ISConnector:
         assert last is not None
         raise last
 
-    async def _call(self, op_name: str, params=None, json_body=None, **path_params: str) -> ISResult:
+    async def _call(
+        self, op_name: str, params=None, json_body=None, *,
+        timeout_s: float | None = None, retries: int | None = None, **path_params: str,
+    ) -> ISResult:
         op = OPERATIONS[op_name]
         path = _render(op, **path_params)
-        resp = await self._send(op, path, params, json_body)
+        resp = await self._send(op, path, params, json_body, timeout_s=timeout_s, retries=retries)
         text = resp.text
         try:
             data = resp.json()
@@ -337,9 +347,18 @@ class ISConnector:
         # Query params unknown (UNVERIFIED): caller-supplied pass-through.
         return await self._call("list_assets", params=params)
 
-    async def package_assets(self, name: str, body: dict[str, Any] | None = None) -> ISResult:
-        """POST /admin/package/{name}/asset - documented as retrieving a package's assets."""
-        return await self._call("package_assets", json_body=body or {}, package=name)
+    async def package_assets(
+        self, name: str, body: dict[str, Any] | None = None, *,
+        timeout_s: float | None = None, retries: int | None = None,
+    ) -> ISResult:
+        """POST /admin/package/{name}/asset - documented as retrieving a package's assets.
+
+        Body (Swagger ``PackageAssetsIn``): ``assetType`` (array of type strings) and
+        ``includeDependency`` (bool). ``timeout_s``/``retries`` override the instance defaults for
+        this one call (dependency computation on a big package can be slow)."""
+        return await self._call(
+            "package_assets", json_body=body or {}, timeout_s=timeout_s, retries=retries, package=name
+        )
 
     async def list_nodes(self, params: dict[str, str] | None = None) -> ISResult:
         return await self._call("list_nodes", params=params)

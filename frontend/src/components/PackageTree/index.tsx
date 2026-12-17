@@ -4,6 +4,7 @@ import { ChevronRight, Copy, Eye, Folder, FolderOpen, Layers, Loader2, Package, 
 import { inventoryApi } from "../../api/inventoryApi";
 import type { AssetOut } from "../../api/inventoryTypes";
 import { inventoryKeys, useInstances, usePackages } from "../../hooks/useInventory";
+import { MAX_NODES } from "../../stores/graphStore";
 import { selectionStore, useSelection } from "../../stores/selectionStore";
 import { SearchControls, SearchResults } from "../Search";
 import { emptySearch, useDebouncedValue, type SearchState } from "../Search/searchState";
@@ -23,6 +24,8 @@ interface MenuState {
   x: number;
   y: number;
   assetIds: string[];
+  /** Set when the menu belongs to a package row (adds the whole package). */
+  pkg?: string;
 }
 
 function scanIndicator(row: Row) {
@@ -45,6 +48,7 @@ function PackageTree({ instanceId }: { instanceId: string }) {
   const [groupByType, setGroupByType] = useState(false);
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
   const groupRef = useRef(groupByType);
@@ -180,7 +184,23 @@ function PackageTree({ instanceId }: { instanceId: string }) {
     }
     setMenu({ x, y, assetIds: ids });
   };
+  const addWholePackage = async (pkg: string) => {
+    setMenu(null);
+    const page = await inventoryApi.packageAssets(instanceId, pkg, MAX_NODES);
+    selectionStore.requestAddToGraph(page.items.map((a) => a.id));
+    setNotice(
+      page.total > page.items.length
+        ? `${pkg}: added the first ${page.items.length} of ${page.total} assets (graph limit is ${MAX_NODES}). Use search or the tree to add the rest.`
+        : `${pkg}: added ${page.items.length} assets to the graph.`,
+    );
+  };
   const onContextMenu = (e: MouseEvent, row: Row) => {
+    if (row.kind === "package") {
+      e.preventDefault();
+      setFocusedId(row.id);
+      setMenu({ x: e.clientX, y: e.clientY, assetIds: [], pkg: row.pkg });
+      return;
+    }
     if (row.kind !== "asset") return;
     e.preventDefault();
     setFocusedId(row.id);
@@ -265,6 +285,11 @@ function PackageTree({ instanceId }: { instanceId: string }) {
           })}
         </div>
       </div>
+      {notice && (
+        <div role="status" className="border-t border-line px-3 py-1.5 text-xs text-muted">
+          {notice} <button className="underline" onClick={() => setNotice(null)}>dismiss</button>
+        </div>
+      )}
       {menu && (
         <div
           role="menu"
@@ -272,9 +297,12 @@ function PackageTree({ instanceId }: { instanceId: string }) {
           style={{ position: "fixed", left: menu.x, top: menu.y }}
           className="z-30 min-w-44 rounded-md border border-line bg-panel py-1 text-sm shadow-xl"
         >
-          <MenuItem icon={<Plus size={13} />} label={menu.assetIds.length > 1 ? `Add ${menu.assetIds.length} to graph` : "Add to graph"} onSelect={() => selectionStore.requestAddToGraph(menu.assetIds)} />
-          <MenuItem icon={<Eye size={13} />} label="Show details" onSelect={() => selectionStore.setActive(menu.assetIds[menu.assetIds.length - 1])} />
-          <MenuItem icon={<Copy size={13} />} label="Copy qualified name" onSelect={() => void copyNames(menu.assetIds)} />
+          {menu.pkg && (
+            <MenuItem icon={<Plus size={13} />} label="Add whole package to graph" onSelect={() => void addWholePackage(menu.pkg!)} />
+          )}
+          {!menu.pkg && <MenuItem icon={<Plus size={13} />} label={menu.assetIds.length > 1 ? `Add ${menu.assetIds.length} to graph` : "Add to graph"} onSelect={() => selectionStore.requestAddToGraph(menu.assetIds)} />}
+          {!menu.pkg && <MenuItem icon={<Eye size={13} />} label="Show details" onSelect={() => selectionStore.setActive(menu.assetIds[menu.assetIds.length - 1])} />}
+          {!menu.pkg && <MenuItem icon={<Copy size={13} />} label="Copy qualified name" onSelect={() => void copyNames(menu.assetIds)} />}
         </div>
       )}
     </div>

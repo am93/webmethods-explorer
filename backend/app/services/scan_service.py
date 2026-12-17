@@ -109,7 +109,12 @@ def default_source_factory(app: FastAPI) -> SourceFactory:
             # Opt-in only: read-only behaviour of the pub.assets services is UNVERIFIED.
             enable_unverified_invokes=bool(cfg.get("enable_unverified_invokes", False)),
         )  # fmt: skip
-        return ISInventorySource(config, expand_packages=bool(cfg.get("expand_packages", False)))
+        return ISInventorySource(
+            config,
+            expand_packages=bool(cfg.get("expand_packages", False)),
+            asset_timeout_s=float(cfg.get("asset_timeout_s", 60)),
+            chunk_dependencies=str(cfg.get("chunk_dependencies", "auto")),
+        )
 
     return build
 

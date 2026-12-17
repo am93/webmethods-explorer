@@ -124,6 +124,10 @@ export const mockInventoryApi: InventoryApi = {
     for (const a of MOCK_ASSETS) m.set(a.asset_type, (m.get(a.asset_type) ?? 0) + 1);
     return [...m].map(([asset_type, count]) => ({ asset_type, count }));
   },
+  packageAssets: async (_iid, pkg, limit) => {
+    const items = MOCK_ASSETS.filter((a) => a.package_name === pkg).slice(0, limit);
+    return { items, total: items.length, limit, offset: 0 };
+  },
   dependencies: async (id, direction) => ({
     items: DEPS.filter((d) => (direction === "outgoing" ? d.source_asset_id === id : d.target_asset_id === id)),
     truncated: false,

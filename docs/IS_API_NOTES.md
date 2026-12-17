@@ -71,3 +71,9 @@ docs/ARCHITECTURE.md plan or general knowledge.
 The scanner now uses `GET /admin/package` + `POST /admin/package/{p}/asset {"includeDependency": true}`.
 Observed key is `tag` (Swagger says `tags`); `visible` is a string ("private"), Swagger says boolean: the parser accepts both.
 Still unverified: paging (none documented; asset lists were small), `pub.assets` invokes (disabled), adapter (`pub.art`) listings.
+
+### Large packages (scan_config keys)
+`includeDependency=true` makes the server compute dependencies, which can be slow for a big package. The asset call therefore has its own timeout and no retries (a retry of a slow call just repeats the wait):
+- `asset_timeout_s` (default 60) - timeout of one package-asset request.
+- `chunk_dependencies`: `auto` (default) = one request, and if it times out / fails, list the package without dependencies and then fetch dependencies one **asset type** at a time (`{"assetType":[T],"includeDependency":true}`); `always` = skip the first attempt; `never` = fail the package instead.
+A type chunk that still fails leaves exactly its assets with `referencesError`/`dependentsError` set (never an empty "no dependencies").
