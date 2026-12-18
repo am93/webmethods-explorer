@@ -31,3 +31,20 @@ test("adding a package selects the package view and counts it; adding assets swi
   fireEvent.click(tabs().pkg);
   expect(tabs().pkg).toHaveAttribute("aria-selected", "true");
 });
+
+test("Clear graph removes all seeds from both views and returns to the empty state", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ items: [], total: 0, limit: 1, offset: 0 }))));
+  render(<QueryClientProvider client={new QueryClient()}><App /></QueryClientProvider>);
+  const clear = () => screen.getByRole("button", { name: /Clear graph/ });
+  expect(clear()).toBeDisabled();
+  act(() => selectionStore.requestAddToGraph(["pkg:Acme", "pkg:Beta"]));
+  act(() => selectionStore.requestAddToGraph(["asset-1"]));
+  expect(clear()).toBeEnabled();
+  fireEvent.click(clear());
+  expect(clear()).toBeDisabled();
+  expect(screen.getByRole("tab", { name: /By package/ })).toHaveTextContent("0");
+  expect(screen.getByRole("tab", { name: /By asset/ })).toHaveTextContent("0");
+  // adding after a clear starts fresh
+  act(() => selectionStore.requestAddToGraph(["pkg:Gamma"]));
+  expect(screen.getByRole("tab", { name: /By package/ })).toHaveTextContent("1");
+});
