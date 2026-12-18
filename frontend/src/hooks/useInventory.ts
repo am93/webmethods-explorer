@@ -8,6 +8,7 @@ export const inventoryKeys = {
   tree: (iid: string, pkg: string, path: string) => ["inv", "tree", iid, pkg, path] as const,
   asset: (id: string) => ["inv", "asset", id] as const,
   assetTypes: (iid: string) => ["inv", "asset-types", iid] as const,
+  problems: (iid: string, pkg: string) => ["inv", "problems", iid, pkg] as const,
   deps: (id: string, dir: string) => ["inv", "deps", id, dir] as const,
 };
 
@@ -15,6 +16,14 @@ export const useInstances = () => useQuery({ queryKey: inventoryKeys.instances, 
 
 export const usePackages = (iid: string | null) =>
   useQuery({ queryKey: inventoryKeys.packages(iid ?? ""), queryFn: () => inventoryApi.listPackages(iid!), enabled: !!iid });
+
+export const PROBLEM_LIMIT = 200;
+export const useProblemAssets = (iid: string | null, pkg: string) =>
+  useQuery({
+    queryKey: inventoryKeys.problems(iid ?? "", pkg),
+    queryFn: () => inventoryApi.problemAssets(iid!, pkg, PROBLEM_LIMIT),
+    enabled: !!iid,
+  });
 
 export const useAssetTypes = (iid: string | null) =>
   useQuery({ queryKey: inventoryKeys.assetTypes(iid ?? ""), queryFn: () => inventoryApi.assetTypes(iid!), enabled: !!iid });

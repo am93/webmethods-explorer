@@ -170,10 +170,15 @@ def _apply_filters(q, *, package=None, type_=None, deprecated=None, extraction_s
     return q
 
 
-def list_assets(s: Session, iid: str, *, package, type_, limit, offset) -> tuple[list[Asset], int]:
+def list_assets(
+    s: Session, iid: str, *, package, type_, limit, offset, with_errors: bool = False
+) -> tuple[list[Asset], int]:
     q = _apply_filters(
         select(Asset).where(*_asset_alive(iid)), package=package, type_=type_
     )
+    if with_errors:  # extraction problems or incomplete dependency information
+        q = q.where(or_(Asset.extraction_status != "ok", Asset.references_error.is_not(None),
+                        Asset.dependents_error.is_not(None)))
     total = s.scalar(select(func.count()).select_from(q.subquery())) or 0
     items = list(
         s.scalars(

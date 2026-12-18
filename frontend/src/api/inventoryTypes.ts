@@ -116,5 +116,7 @@ export interface InventoryApi {
   asset(id: string): Promise<AssetDetail>;
   search(query: SearchQuery): Promise<Page<AssetOut>>;
   assetTypes(instanceId: string): Promise<AssetTypeCount[]>;
+  /** Assets of one package with an extraction problem or incomplete dependency information. */
+  problemAssets(instanceId: string, pkg: string, limit: number): Promise<Page<AssetOut>>;
   dependencies(id: string, direction: "outgoing" | "incoming"): Promise<DependencyList>;
 }

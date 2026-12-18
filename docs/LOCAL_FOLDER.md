@@ -40,3 +40,15 @@ name of an asset in the inventory (`ns.folder:service`, or `"ns.folder", "servic
 Hits are stored as `inferred` dependencies (evidence: file and line). A Java file is attributed to the services in
 the folder named like its path (`code/source/a/b/Util.java` -> `a.b.Util:*`); files that cannot be matched are
 reported as warnings. UNVERIFIED against real packages; names built at runtime are not detectable.
+
+### Adapter and connection settings (`IRTNODE_PROPERTY`)
+
+With code analysis on, the `IRTNODE_PROPERTY` value in the `node.ndf` of adapter services, connections, adapter
+notifications and similar nodes is base64-decoded (gzip/zlib and UTF-16 are handled if present). Every known asset
+name found in the decoded settings becomes an *inferred* dependency; a name that follows `connectionName` is
+recorded as `uses_connection`, other names as `references`. The evidence shows `via: IRTNODE_PROPERTY`.
+
+**Unverified:** the real container format behind the base64 is not documented. The decoder takes the printable
+text runs out of whatever the bytes are, so it works for plain text and for binary serialisations that store
+strings as text, but names stored in another encoding are not found. Check a connection's dependencies after a
+"Re-scan code only" and tell us if one is missing.

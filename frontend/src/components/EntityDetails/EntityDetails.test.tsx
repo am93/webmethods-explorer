@@ -92,6 +92,10 @@ test("package details show version, counts and coverage; adding the package puts
   const urls: string[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     urls.push(url);
+    if (url.includes("with_errors=true")) {
+      const bad = { ...base, id: "bad1", qualified_name: "ns:broken", extraction_status: "error", extraction_error: "bad ndf", references_error: "refs 403" };
+      return new Response(JSON.stringify({ items: [bad], total: 1, limit: 200, offset: 0 }));
+    }
     return new Response(JSON.stringify({ items: [pkg], total: 1, limit: 500, offset: 0 }));
   }));
   selectionStore.setInstance("i");
@@ -104,5 +108,11 @@ test("package details show version, counts and coverage; adding the package puts
   fireEvent.click(screen.getByRole("button", { name: /Add package to graph/ }));
   expect(selectionStore.getState().addRequest?.assetIds).toEqual(["pkg:AcmePkg"]);
   expect(screen.getByRole("status")).toHaveTextContent(/packages it depends on and the packages that depend on it/);
-  expect(urls.some((u) => u.includes("/assets"))).toBe(false); // no per-asset fetching any more
+  // the assets with problems are listed, with their reasons, and open on click
+  expect(await screen.findByText("Assets with problems (1)")).toBeInTheDocument();
+  expect(screen.getByText("ns:broken")).toBeInTheDocument();
+  expect(screen.getByText(/extraction error: bad ndf · references: refs 403/)).toBeInTheDocument();
+  expect(urls.filter((u) => u.includes("/assets")).every((u) => u.includes("package=AcmePkg"))).toBe(true);
+  fireEvent.click(screen.getByTitle("ns:broken"));
+  expect(selectionStore.getState().activeAssetId).toBe("bad1");
 });

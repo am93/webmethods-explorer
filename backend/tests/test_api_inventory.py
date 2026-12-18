@@ -232,3 +232,12 @@ def test_null_scan_config_is_a_validation_error_not_a_crash(client, tmp_path):
     body = inst_body(tmp_path)
     body["scan_config"] = None
     assert client.post("/api/instances", json=body).status_code == 422
+
+
+def test_assets_with_errors_filter(client, seeded):
+    r = client.get(f"/api/instances/{seeded['a']}/assets?with_errors=true&limit=50")
+    assert r.status_code == 200
+    names = sorted(x["qualified_name"] for x in r.json()["items"])
+    assert names == ["billing:my-flow:x", "orders.api.v2:getOrder"]  # removed asset excluded
+    r = client.get(f"/api/instances/{seeded['a']}/assets?with_errors=true&package=PkgOne")
+    assert [x["qualified_name"] for x in r.json()["items"]] == ["orders.api.v2:getOrder"]
