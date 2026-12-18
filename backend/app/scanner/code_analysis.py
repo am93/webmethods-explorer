@@ -71,14 +71,21 @@ def _qualified_names_at_colons(text: str):
         pos = text.find(":", pos + 1)
 
 
-def find_name_positions(text: str, known: set[str]) -> list[tuple[str, int]]:
-    """(qualified name, character offset) of every known asset name in ``text``. Linear in len(text)."""
+def find_name_positions(
+    text: str, known: set[str], folded: dict[str, str] | None = None
+) -> list[tuple[str, int]]:
+    """(qualified name, character offset) of every known asset name in ``text``. Linear in len(text).
+
+    ``folded`` maps lower-case name -> real name (only names that are unique ignoring case): when given, a
+    name that differs from an asset only in letter case is also reported, under the asset's real name."""
     if ":" not in text and '"' not in text:
         return []
     hits: dict[tuple[str, int], None] = {}
     for name, pos in _qualified_names_at_colons(text):
         if name in known:
             hits[(name, pos)] = None
+        elif folded is not None and name.lower() in folded:
+            hits[(folded[name.lower()], pos)] = None
     for m in _PAIR_RE.finditer(text):
         qn = f"{m.group(1)}:{m.group(2)}"
         if qn in known:
@@ -103,6 +110,9 @@ _B64_OK = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456
 _NONPRINT_RE = re.compile(r"[^\x20-\x7e\u00a0-\uffff\t]+")
 
 
+_XML_BREAKS = ("&#xD;", "&#xA;", "&#13;", "&#10;", "&#xd;", "&#xa;", "\r", "\n", " ", "\t")
+
+
 def irtnode_payloads(text: str):
     """Yield (base64 text, line) of every IRTNODE_PROPERTY value in a node file."""
     pos = text.find(IRT_FIELD)
@@ -110,18 +120,30 @@ def irtnode_payloads(text: str):
         gt = text.find(">", pos)
         lt = text.find("<", gt + 1) if gt != -1 else -1
         if gt != -1 and lt != -1 and 0 < lt - gt - 1 <= MAX_B64_CHARS and text[gt - 1] != "/":
-            payload = "".join(text[gt + 1 : lt].split())
+            payload = text[gt + 1 : lt]
+            for brk in _XML_BREAKS:  # line breaks inside the value, plain or as XML character references
+                payload = payload.replace(brk, "")
             if payload and all(c in _B64_OK for c in payload):
                 yield payload, text.count("\n", 0, pos) + 1
         pos = text.find(IRT_FIELD, pos + len(IRT_FIELD))
 
 
-def decode_irtnode(b64: str) -> str | None:
-    """base64 -> (gzip/zlib if compressed) -> text made of the printable runs of the bytes.
+def _printable_runs(text: str) -> list[str]:
+    runs: list[str] = []
+    for run in _NONPRINT_RE.split(text):
+        # a length-prefix byte in front of a string can be printable: also offer the run without 1-2 bytes
+        for cut in (0, 1, 2):
+            if len(run) - cut >= 3:
+                runs.append(run[cut:])
+    return runs
 
-    The content may be text or a binary serialisation; both are handled the same way: every run of
-    printable characters becomes a line, and each run is also offered without its first character,
-    because a one-byte length prefix can itself be printable and would glue to the name.
+
+def decode_irtnode(b64: str) -> str | None:
+    """base64 -> (gzip/zlib if compressed) -> text of every readable string in the bytes.
+
+    The content is a binary serialisation (Java-style) with strings in between; some are one byte per
+    character, some UTF-16. So the bytes are read several ways and all the readable runs are joined:
+    as single-byte text, with NUL bytes removed (UTF-16 of ASCII text), and as UTF-16 in both byte orders.
     """
     try:
         raw = base64.b64decode(b64 + "=" * (-len(b64) % 4), validate=True)
@@ -135,16 +157,16 @@ def decode_irtnode(b64: str) -> str | None:
     except zlib.error:
         pass  # not compressed after all: use the bytes as they are
     raw = raw[:MAX_DECODED]
-    if len(raw) > 8 and raw.count(0) > len(raw) // 4:  # UTF-16 text
-        text = raw.decode("utf-16-be" if raw[0] == 0 else "utf-16-le", errors="ignore")
-    else:
-        text = raw.decode("latin-1")
+    views = [raw.decode("latin-1")]
+    if b"\x00" in raw:
+        views.append(raw.replace(b"\x00", b"").decode("latin-1"))
+        for enc in ("utf-16-be", "utf-16-le"):
+            for start in (0, 1):
+                views.append(raw[start:].decode(enc, errors="ignore"))
     lines: list[str] = []
-    for run in _NONPRINT_RE.split(text):
-        if len(run) >= 3:
-            lines.append(run)
-            lines.append(run[1:])
-    return "\n".join(lines)
+    for v in views:
+        lines.extend(_printable_runs(v))
+    return "\n".join(dict.fromkeys(lines))
 
 
 def _read(path: Path) -> str | None:
@@ -177,6 +199,10 @@ def analyse_package(
     for a in assets:
         by_ns.setdefault(a.namespace_path, []).append(a)
     refs: dict[tuple, CodeRef] = {}
+    lowered: dict[str, list[str]] = {}
+    for k in known:
+        lowered.setdefault(k.lower(), []).append(k)
+    folded = {k: v[0] for k, v in lowered.items() if len(v) == 1}
     warnings: list[str] = []
     unattributed = 0
 
@@ -224,7 +250,7 @@ def analyse_package(
             decoded = decode_irtnode(payload)
             if not decoded:
                 continue
-            for qn, pos in find_name_positions(decoded, known):
+            for qn, pos in find_name_positions(decoded, known, folded):
                 if qn == a.qualified_name:
                     continue
                 # "connectionName" shortly before the name: the adapter service uses that connection

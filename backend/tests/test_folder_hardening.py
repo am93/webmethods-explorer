@@ -359,3 +359,38 @@ def test_irtnode_connection_reference_in_code_scan(tmp_path):
         ("acm.config.jdbc:Orbit2SQL", "uses_connection", "IRTNODE_PROPERTY")
     ]
 
+
+
+def _java_ser(strings: list[str], utf16: set[int] = frozenset()) -> bytes:
+    """Binary blob like the real field: markers, length-prefixed strings, some of them UTF-16BE."""
+    out = b"\x0b\x04\x00\x00\x00\x01\x05\x01\x04\x19"
+    for i, t in enumerate(strings):
+        data = t.encode("utf-16-be") if i in utf16 else t.encode()
+        out += len(data).to_bytes(2, "big") + data + b"\x01\x04"
+    return out
+
+
+def test_irtnode_real_shape_binary_strings_and_entities():
+    import base64
+
+    from app.scanner.code_analysis import decode_irtnode, find_name_positions, irtnode_payloads
+
+    name = "acm.config.jdbc:Orbit2SQL"
+    strings = ["com.wm.data.ISMemDataImpl", "serviceTemplateName", "connectionName", name, "templateProperties"]
+    for utf16 in (set(), {3}, {0, 1, 2, 3, 4}):
+        b64 = base64.b64encode(_java_ser(strings, utf16)).decode()
+        dec = decode_irtnode(b64)
+        assert {n for n, _ in find_name_positions(dec, {name})} == {name}, utf16
+    # length prefix that is itself printable ('(' = 40 chars) must not hide the name
+    long_name = "acm.config.jdbc:" + "A" * 24
+    dec = decode_irtnode(base64.b64encode(_java_ser([long_name])).decode())
+    assert {n for n, _ in find_name_positions(dec, {long_name})} == {long_name}
+    # wrapped in XML with line breaks written as character references
+    b64 = base64.b64encode(_java_ser(strings)).decode()
+    wrapped = "&#xD;\n".join(b64[i : i + 76] for i in range(0, len(b64), 76))
+    xml = f'<Values><value name="IRTNODE_PROPERTY">{wrapped}</value></Values>'
+    assert [p for p, _ in irtnode_payloads(xml)] == [b64]
+    # differs only in letter case: found under the real asset name
+    dec = decode_irtnode(base64.b64encode(_java_ser(["acm.config.jdbc:Orbit2Sql"])).decode())
+    assert find_name_positions(dec, {name}) == []
+    assert {n for n, _ in find_name_positions(dec, {name}, {name.lower(): name})} == {name}
