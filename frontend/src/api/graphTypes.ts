@@ -69,6 +69,8 @@ export interface GraphEdge {
   discovery_methods: string[];
   count: number;
   has_error: boolean;
+  /** Drawn by the client only: "member" = package -> one of its shown entities, "link" = reference <-> related package. */
+  synthetic?: "member" | "link";
 }
 
 export interface GraphResponse {

@@ -5,6 +5,7 @@ import {
   EXPAND_ALL_LIMIT, buildRequest, graphReducer, initialGraphState, pkgName, relatedEntries, relatedEntriesForToggle,
 } from "../stores/graphStore";
 import { mockGraph } from "../components/DependencyGraph/mock";
+import { withStructuralEdges } from "../components/DependencyGraph/structure";
 import { layoutGraph, type LayoutDirection } from "../components/DependencyGraph/layout";
 
 export interface UseGraphOptions {
@@ -57,7 +58,7 @@ export function useGraph({ instanceId, selection, mock }: UseGraphOptions) {
   }, [ready, replaceKey, expandedKey, run]);
 
   const nodes = useMemo(() => Object.values(state.nodes), [state.nodes]);
-  const edges = useMemo(() => Object.values(state.edges), [state.edges]);
+  const edges = useMemo(() => withStructuralEdges(nodes, Object.values(state.edges), state.related), [nodes, state.edges, state.related]);
 
   // Async layout, re-run when the id set / direction / reset tick changes.
   const idSig = useMemo(() => nodes.map((n) => n.id).sort().join(",") + "#" + edges.map((e) => e.id).sort().join(","), [nodes, edges]);
