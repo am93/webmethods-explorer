@@ -137,7 +137,7 @@ function Inner({ selection, onSelectNode, instanceId, mock }: DependencyGraphPro
             <button className="rounded border border-line bg-panel px-2 py-0.5 text-[11px] text-muted hover:text-ink" onClick={() => setLegend((v) => !v)}>
               {legend ? "Hide legend" : "Legend"}
             </button>
-            {legend && <Legend />}
+            {legend && <Legend packages={g.nodes.filter((n) => n.kind !== "unresolved").map((n) => (n.kind === "package" ? pkgName(n) : n.package))} />}
           </div>
           <div className="pointer-events-none absolute bottom-2 left-12 z-10 flex gap-2 text-[11px]">
             {g.loading && <span className="rounded bg-panel px-2 py-0.5 text-muted">Loading...</span>}

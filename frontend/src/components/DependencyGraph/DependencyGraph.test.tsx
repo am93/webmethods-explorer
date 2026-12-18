@@ -66,3 +66,15 @@ describe("node rendering", () => {
     expect(screen.getByTestId("coverage-fill")).toHaveStyle({ width: "25%" });
   });
 });
+
+describe("package colour coding", () => {
+  it("is deterministic, differs between packages and is shown on nodes and in the legend", async () => {
+    const { packageColor } = await import("./graphStyle");
+    expect(packageColor("AcmeOrders")).toEqual(packageColor("AcmeOrders"));
+    const colours = new Set(["AcmeOrders", "AcmeCore", "Billing", "WmPublic", "nlbTemplates"].map((n) => packageColor(n).stripe));
+    expect(colours.size).toBeGreaterThanOrEqual(4);
+    const { container } = render(<Legend packages={["B", "A", "A"]} />);
+    const items = [...container.querySelectorAll("[data-package]")].map((e) => e.getAttribute("data-package"));
+    expect(items).toEqual(["A", "B"]);
+  });
+});

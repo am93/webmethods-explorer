@@ -1,8 +1,11 @@
-import { EVIDENCE_META, type EvidenceKind } from "./graphStyle";
+import { EVIDENCE_META, packageColor, type EvidenceKind } from "./graphStyle";
 
 const ORDER: EvidenceKind[] = ["server_reported", "static", "inferred", "unresolved", "error"];
 
-export default function Legend() {
+const MAX_PACKAGES = 14;
+
+export default function Legend({ packages = [] }: { packages?: string[] }) {
+  const names = [...new Set(packages)].sort((a, b) => a.localeCompare(b));
   return (
     <div aria-label="Graph legend" className="rounded-md border border-line bg-panel/95 p-2 text-[11px] shadow-lg">
       <div className="mb-1 font-medium uppercase tracking-wider text-muted">Evidence</div>
@@ -19,6 +22,20 @@ export default function Legend() {
           );
         })}
       </ul>
+      {names.length > 0 && (
+        <>
+          <div className="mb-1 mt-2 border-t border-line pt-1 font-medium uppercase tracking-wider text-muted">Packages</div>
+          <ul aria-label="Package colours" className="max-h-40 space-y-1 overflow-auto pr-1">
+            {names.slice(0, MAX_PACKAGES).map((n) => (
+              <li key={n} className="flex items-center gap-2" data-package={n}>
+                <span aria-hidden className="h-3 w-3 shrink-0 rounded-sm" style={{ background: packageColor(n).stripe }} />
+                <span className="truncate" title={n}>{n}</span>
+              </li>
+            ))}
+            {names.length > MAX_PACKAGES && <li className="text-muted">+{names.length - MAX_PACKAGES} more</li>}
+          </ul>
+        </>
+      )}
       <div className="mt-2 border-t border-line pt-1 text-muted">Direction: consumer to dependency</div>
     </div>
   );

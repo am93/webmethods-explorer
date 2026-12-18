@@ -5,7 +5,7 @@ import {
   Plug, Waypoints, Zap, ChevronDown, ChevronRight, type LucideIcon,
 } from "lucide-react";
 import type { GraphNode } from "../../api/graphTypes";
-import { ASSET_TYPE_LABEL } from "./graphStyle";
+import { ASSET_TYPE_LABEL, packageStyle } from "./graphStyle";
 
 export type Emphasis = "none" | "selected" | "upstream" | "downstream" | "dim";
 export type GraphNodeData = { node: GraphNode; emphasis: Emphasis; dir: "RIGHT" | "DOWN" } & Record<string, unknown>;
@@ -56,7 +56,7 @@ export const PackageNode = memo(function PackageNode({ data }: NodeProps<FlowNod
   const { togglePackage } = useContext(GraphActionsContext);
   const name = node.package;
   return (
-    <div data-testid="node-package" className={`w-[190px] rounded-md border bg-panel px-2.5 py-2 text-xs ${RING[emphasis]}`}>
+    <div data-testid="node-package" style={packageStyle(name)} className={`w-[190px] rounded-md border bg-panel px-2.5 py-2 text-xs ${RING[emphasis]}`}>
       <Handles dir={dir} />
       <div className="flex items-center gap-1.5">
         <Package size={14} className="shrink-0 text-accent" />
@@ -82,6 +82,7 @@ export const AssetNode = memo(function AssetNode({ data }: NodeProps<FlowNode>) 
   const err = node.extraction_status === "error" || node.extraction_status === "partial";
   return (
     <div data-testid="node-asset" data-asset-type={node.asset_type ?? "other"}
+      style={packageStyle(node.package)}
       className={`w-[190px] rounded-md border bg-surface px-2.5 py-1.5 text-xs ${RING[emphasis]}`}>
       <Handles dir={dir} />
       <div className="flex items-center gap-1.5">
@@ -93,7 +94,9 @@ export const AssetNode = memo(function AssetNode({ data }: NodeProps<FlowNode>) 
           </span>
         )}
       </div>
-      <div className="truncate pl-[19px] text-[10px] text-muted">{ASSET_TYPE_LABEL[node.asset_type ?? "other"] ?? node.asset_type}</div>
+      <div className="truncate pl-[19px] text-[10px] text-muted" title={`Package ${node.package}`}>
+        {ASSET_TYPE_LABEL[node.asset_type ?? "other"] ?? node.asset_type} · {node.package}
+      </div>
     </div>
   );
 });
