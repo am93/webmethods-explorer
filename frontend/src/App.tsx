@@ -3,6 +3,7 @@ import AppLayout from "./components/Layout/AppLayout";
 import PackageBrowser from "./components/PackageTree";
 import EntityDetails from "./components/EntityDetails";
 import DependencyGraph from "./components/DependencyGraph";
+import { Eraser } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { inventoryApi } from "./api/inventoryApi";
 import { inventoryKeys } from "./hooks/useInventory";
@@ -57,6 +58,14 @@ function GraphPane() {
         <span className="mr-1 text-muted">View</span>
         {tab("package", "By package", seeds.packages.length)}
         {tab("asset", "By asset", seeds.assets.length)}
+        <button
+          onClick={() => setSeeds(emptySeeds)}
+          disabled={seeds.packages.length === 0 && seeds.assets.length === 0}
+          title="Remove everything from the graph (both views)"
+          className="ml-2 flex items-center gap-1 rounded px-2 py-0.5 text-muted hover:bg-line disabled:opacity-40 disabled:hover:bg-transparent"
+        >
+          <Eraser size={12} aria-hidden /> Clear graph
+        </button>
         <span className="ml-2 truncate text-[11px] text-muted">
           {seeds.view === "package"
             ? "One box per package; lines are aggregated dependencies (both directions)."
