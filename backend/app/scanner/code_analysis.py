@@ -8,8 +8,11 @@ reported, and every hit is stored as ``inferred`` with file and line as evidence
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import os
 import re
+import zlib
 from bisect import bisect_right
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -45,9 +48,10 @@ class CodeRef:
     owner_qualified_name: str
     owner_type: str | None
     target_qualified_name: str
-    relationship_type: str  # invokes (from Java) | references (from node files)
+    relationship_type: str  # invokes (from Java) | references | uses_connection (from node files)
     file: str  # relative to the package folder
     line: int
+    via: str | None = None  # e.g. IRTNODE_PROPERTY when the name was found in a decoded field
 
 
 def _qualified_names_at_colons(text: str):
@@ -67,27 +71,80 @@ def _qualified_names_at_colons(text: str):
         pos = text.find(":", pos + 1)
 
 
-def find_names(text: str, known: set[str]) -> list[tuple[str, int]]:
-    """(qualified name, line) for every known asset name mentioned in ``text``. Linear in len(text)."""
+def find_name_positions(text: str, known: set[str]) -> list[tuple[str, int]]:
+    """(qualified name, character offset) of every known asset name in ``text``. Linear in len(text)."""
     if ":" not in text and '"' not in text:
         return []
-    newlines: list[int] | None = None
-
-    def line_of(pos: int) -> int:
-        nonlocal newlines
-        if newlines is None:
-            newlines = [i for i, c in enumerate(text) if c == "\n"]
-        return bisect_right(newlines, pos - 1) + 1
-
     hits: dict[tuple[str, int], None] = {}
     for name, pos in _qualified_names_at_colons(text):
         if name in known:
-            hits[(name, line_of(pos))] = None
+            hits[(name, pos)] = None
     for m in _PAIR_RE.finditer(text):
         qn = f"{m.group(1)}:{m.group(2)}"
         if qn in known:
-            hits[(qn, line_of(m.start()))] = None
+            hits[(qn, m.start())] = None
     return list(hits)
+
+
+def find_names(text: str, known: set[str]) -> list[tuple[str, int]]:
+    """(qualified name, line) for every known asset name mentioned in ``text``."""
+    found = find_name_positions(text, known)
+    if not found:
+        return []
+    newlines = [i for i, c in enumerate(text) if c == "\n"]
+    return list(dict.fromkeys((qn, bisect_right(newlines, pos - 1) + 1) for qn, pos in found))
+
+
+# --- IRTNODE_PROPERTY: adapter / connection settings, base64 encoded in node.ndf (format UNVERIFIED) -------
+IRT_FIELD = "IRTNODE_PROPERTY"
+MAX_B64_CHARS = 8_000_000
+MAX_DECODED = 8_000_000
+_B64_OK = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
+_NONPRINT_RE = re.compile(r"[^\x20-\x7e\u00a0-\uffff\t]+")
+
+
+def irtnode_payloads(text: str):
+    """Yield (base64 text, line) of every IRTNODE_PROPERTY value in a node file."""
+    pos = text.find(IRT_FIELD)
+    while pos != -1:
+        gt = text.find(">", pos)
+        lt = text.find("<", gt + 1) if gt != -1 else -1
+        if gt != -1 and lt != -1 and 0 < lt - gt - 1 <= MAX_B64_CHARS and text[gt - 1] != "/":
+            payload = "".join(text[gt + 1 : lt].split())
+            if payload and all(c in _B64_OK for c in payload):
+                yield payload, text.count("\n", 0, pos) + 1
+        pos = text.find(IRT_FIELD, pos + len(IRT_FIELD))
+
+
+def decode_irtnode(b64: str) -> str | None:
+    """base64 -> (gzip/zlib if compressed) -> text made of the printable runs of the bytes.
+
+    The content may be text or a binary serialisation; both are handled the same way: every run of
+    printable characters becomes a line, and each run is also offered without its first character,
+    because a one-byte length prefix can itself be printable and would glue to the name.
+    """
+    try:
+        raw = base64.b64decode(b64 + "=" * (-len(b64) % 4), validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    try:
+        if raw[:2] == b"\x1f\x8b":
+            raw = zlib.decompressobj(31).decompress(raw, MAX_DECODED)
+        elif raw[:1] == b"\x78":
+            raw = zlib.decompressobj().decompress(raw, MAX_DECODED)
+    except zlib.error:
+        pass  # not compressed after all: use the bytes as they are
+    raw = raw[:MAX_DECODED]
+    if len(raw) > 8 and raw.count(0) > len(raw) // 4:  # UTF-16 text
+        text = raw.decode("utf-16-be" if raw[0] == 0 else "utf-16-le", errors="ignore")
+    else:
+        text = raw.decode("latin-1")
+    lines: list[str] = []
+    for run in _NONPRINT_RE.split(text):
+        if len(run) >= 3:
+            lines.append(run)
+            lines.append(run[1:])
+    return "\n".join(lines)
 
 
 def _read(path: Path) -> str | None:
@@ -158,11 +215,23 @@ def analyse_package(
         text = _read(node)
         if text is None:
             continue
+        rel_path = node.relative_to(pkg_dir).as_posix()
         for qn, line in find_names(text, known):
             if qn != a.qualified_name:
                 refs.setdefault((a.qualified_name, qn, "references"),
-                                CodeRef(a.qualified_name, a.asset_type, qn, "references",
-                                        node.relative_to(pkg_dir).as_posix(), line))
+                                CodeRef(a.qualified_name, a.asset_type, qn, "references", rel_path, line))
+        for payload, line in irtnode_payloads(text):
+            decoded = decode_irtnode(payload)
+            if not decoded:
+                continue
+            for qn, pos in find_name_positions(decoded, known):
+                if qn == a.qualified_name:
+                    continue
+                # "connectionName" shortly before the name: the adapter service uses that connection
+                before = decoded[max(0, pos - 160) : pos]
+                rel = "uses_connection" if "connectionName" in before else "references"
+                refs.setdefault((a.qualified_name, qn, rel),
+                                CodeRef(a.qualified_name, a.asset_type, qn, rel, rel_path, line, IRT_FIELD))
     if unattributed:
         warnings.append(
             f"{pkg_dir.name}: {unattributed} Java file(s) mention known services but could not be matched to "

@@ -320,3 +320,42 @@ def test_name_search_still_finds_names_and_lines():
     got = dict(find_names(text, {"ns.a:svc", "x:y"}))
     assert got == {"ns.a:svc": 2, "x:y": 3}
     assert find_names("prefix_ns.a:svc.", {"ns.a:svc"}) == []  # not the same token
+
+
+def _irt(text: str, *, gz: bool = False, utf16: bool = False, prefix: bytes = b"") -> str:
+    import base64
+    import gzip
+
+    raw = prefix + (text.encode("utf-16-be") if utf16 else text.encode())
+    return base64.b64encode(gzip.compress(raw) if gz else raw).decode()
+
+
+def test_irtnode_decoding_variants():
+    from app.scanner.code_analysis import decode_irtnode, find_name_positions
+
+    cfg = "serviceTemplateName:\n  x.StoredProcedureWithSignature\nconnectionName:\n  acm.config.jdbc:Orbit2SQL\n"
+    for kw in ({}, {"gz": True}, {"utf16": True}, {"prefix": b"\x00\x00\x01\x2a"}):
+        dec = decode_irtnode(_irt(cfg, **kw))
+        assert dec is not None
+        assert {n for n, _ in find_name_positions(dec, {"acm.config.jdbc:Orbit2SQL"})} == {"acm.config.jdbc:Orbit2SQL"}, kw
+    assert decode_irtnode("***not base64***") is None
+
+
+def test_irtnode_connection_reference_in_code_scan(tmp_path):
+    from app.scanner.code_analysis import CodeAsset, analyse_package
+
+    pkg = tmp_path / "AcmAdapterOrbit"
+    svc = pkg / "ns" / "acm" / "orbit" / "pTrack"
+    svc.mkdir(parents=True)
+    payload = _irt("connectionName:\n  acm.config.jdbc:Orbit2SQL\ninputRecordName:\n  pTrackResponseInput\n")
+    (svc / "node.ndf").write_text(
+        f'<Values version="2.0"><value name="svc_type">adapterservice</value>'
+        f'<value name="IRTNODE_PROPERTY">{payload}</value></Values>'
+    )
+    known = {"acm.config.jdbc:Orbit2SQL", "acm.orbit:pTrack"}
+    a = CodeAsset("acm.orbit:pTrack", "adapter_service", "acm.orbit", "pTrack", False)
+    refs, _ = analyse_package(pkg, [a], known)
+    assert [(r.target_qualified_name, r.relationship_type, r.via) for r in refs] == [
+        ("acm.config.jdbc:Orbit2SQL", "uses_connection", "IRTNODE_PROPERTY")
+    ]
+

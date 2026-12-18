@@ -450,7 +450,7 @@ def _code_analysis(
                     owner_qualified_name=r.owner_qualified_name, owner_package=pkg, owner_type=r.owner_type,
                     other_qualified_name=r.target_qualified_name, relationship_type=r.relationship_type,
                     discovery_method="inferred", confidence="inferred", evidence_source=EVIDENCE_SOURCE,
-                    evidence={"file": r.file, "line": r.line},
+                    evidence={"file": r.file, "line": r.line, **({"via": r.via} if r.via else {})},
                 ))
         if run is not None:
             run.packages_done = n

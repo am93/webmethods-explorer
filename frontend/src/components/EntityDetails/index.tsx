@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
 import { parseTs } from "../../api/time";
-import type { AssetDetail, Confidence, DependencyOut } from "../../api/inventoryTypes";
-import { useAsset, useAssetDependencies, usePackages } from "../../hooks/useInventory";
+import type { AssetDetail, AssetOut, Confidence, DependencyOut } from "../../api/inventoryTypes";
+import { PROBLEM_LIMIT, useAsset, useAssetDependencies, usePackages, useProblemAssets } from "../../hooks/useInventory";
 import { addPackageToGraph } from "../PackageTree/addPackage";
 import { selectionStore, useSelection } from "../../stores/selectionStore";
 import { AssetTypeIcon, ExtractionBadge } from "../PackageTree/assetIcon";
@@ -148,6 +148,41 @@ function Details({ asset }: { asset: AssetDetail }) {
   );
 }
 
+function problemText(a: AssetDetail | AssetOut): string {
+  const parts: string[] = [];
+  if (a.extraction_status !== "ok") parts.push(`extraction ${a.extraction_status}${a.extraction_error ? `: ${a.extraction_error}` : ""}`);
+  if (a.references_error) parts.push(`references: ${a.references_error}`);
+  if (a.dependents_error) parts.push(`dependents: ${a.dependents_error}`);
+  return parts.join(" · ");
+}
+
+function ProblemAssets({ instanceId, pkg }: { instanceId: string | null; pkg: string }) {
+  const { data, isLoading, error } = useProblemAssets(instanceId, pkg);
+  if (isLoading) return <div className="text-xs text-muted">Loading assets with problems…</div>;
+  if (error) return <div className="text-xs text-red-400">Could not load the list: {(error as Error).message}</div>;
+  if (!data || data.total === 0) return null;
+  return (
+    <section aria-label="Assets with problems">
+      <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted">Assets with problems ({data.total})</h3>
+      <ul className="max-h-72 space-y-1 overflow-auto rounded border border-line p-1">
+        {data.items.map((a) => (
+          <li key={a.id}>
+            <button className="block w-full rounded px-1.5 py-1 text-left hover:bg-line" onClick={() => selectionStore.focusAsset(a.id)} title={a.qualified_name}>
+              <span className="flex items-center gap-1.5">
+                <AssetTypeIcon type={a.asset_type} />
+                <span className="min-w-0 flex-1 truncate font-mono text-xs">{a.qualified_name}</span>
+                <ExtractionBadge status={a.extraction_status} />
+              </span>
+              <span className="mt-0.5 block break-words text-[11px] text-amber-400">{problemText(a) || "incomplete information"}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {data.total > PROBLEM_LIMIT && <div className="mt-1 text-[11px] text-muted">Showing the first {PROBLEM_LIMIT} of {data.total}. Use search with the “Extraction” filter for the rest.</div>}
+    </section>
+  );
+}
+
 function PackageDetails({ name }: { name: string }) {
   const instanceId = useSelection((st) => st.instanceId);
   const { data, isLoading, error } = usePackages(instanceId);
@@ -178,6 +213,7 @@ function PackageDetails({ name }: { name: string }) {
         </Field>
         {pkg.description && <Field label="Description">{pkg.description}</Field>}
       </dl>
+      <ProblemAssets instanceId={instanceId} pkg={pkg.name} />
       <div>
         <button className="rounded border border-line px-2 py-1 text-xs hover:bg-line disabled:opacity-50" onClick={() => setMsg(addPackageToGraph(pkg.name))}>
           Add package to graph
