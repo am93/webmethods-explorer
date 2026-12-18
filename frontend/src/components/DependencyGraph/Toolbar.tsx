@@ -74,6 +74,10 @@ export default function Toolbar(p: ToolbarProps) {
       <button className={btn} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <Filter size={13} />Filters{count > 0 && <span className="rounded bg-accent px-1 text-[10px] text-surface">{count}</span>}
       </button>
+      <label className="flex items-center gap-1 text-xs text-muted" title="Show calls and references between assets of the same package">
+        <input type="checkbox" checked={!!p.filters.show_intra_package} onChange={(e) => set("show_intra_package", e.target.checked)} />
+        Show dependencies inside package
+      </label>
       <button className={`${btn} ml-auto`} onClick={p.onReset}><RotateCcw size={13} />Reset</button>
       {open && (
         <div role="group" aria-label="Filters" className="absolute left-2 top-full z-20 mt-1 flex max-h-80 flex-wrap gap-4 overflow-auto rounded-md border border-line bg-panel p-3 shadow-xl">
@@ -83,7 +87,7 @@ export default function Toolbar(p: ToolbarProps) {
           <Group title="Evidence" options={["server_reported", "static", "inferred"]} selected={p.filters.discovery_methods} onChange={(v) => set("discovery_methods", v)} />
           <Group title="Confidence" options={CONFIDENCES} selected={p.filters.confidences} onChange={(v) => set("confidences", v)} />
           <Group title="Resolution" options={RESOLUTIONS} selected={p.filters.resolution_statuses} onChange={(v) => set("resolution_statuses", v)} />
-          <button className="self-end text-xs text-accent hover:underline" onClick={() => p.onFilters({})}>Clear filters</button>
+          <button className="self-end text-xs text-accent hover:underline" onClick={() => p.onFilters({ show_intra_package: p.filters.show_intra_package })}>Clear filters</button>
         </div>
       )}
     </div>

@@ -78,3 +78,19 @@ describe("package colour coding", () => {
     expect(items).toEqual(["A", "B"]);
   });
 });
+
+test("graph request hides dependencies inside a package unless the toggle is on", async () => {
+  const { fetchGraph } = await import("../../api/graphApi");
+  const calls: Record<string, unknown>[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (_u: string, init?: RequestInit) => {
+    calls.push(JSON.parse(String(init?.body)));
+    return new Response(JSON.stringify({ nodes: [], edges: [], truncated: false, stats: { nodes: 0, edges: 0, unresolved: 0 } }), { status: 200 });
+  }));
+  const base = { instance_id: "i", level: "entity" as const, seeds: [], direction: "both" as const, depth: 1, expand_packages: [], max_nodes: 10 };
+  await fetchGraph({ ...base, filters: {} });
+  await fetchGraph({ ...base, filters: { show_intra_package: true } });
+  expect((calls[0].filters as Record<string, unknown>).hide_intra_package).toBe(true);
+  expect((calls[1].filters as Record<string, unknown>).hide_intra_package).toBe(false);
+  expect(calls[1].filters).not.toHaveProperty("show_intra_package");
+  vi.unstubAllGlobals();
+});
