@@ -32,3 +32,11 @@ Qualified name: `ns/acm/api/pub/apiTemplate` -> `acm.api.pub:apiTemplate`.
 * Triggers, adapter connections/services, REST resources etc. are listed as assets with their raw `node_type`;
   their internal references (e.g. a trigger's subscribed documents and services) are not extracted yet.
 * `.xml` with DOCTYPE/ENTITY declarations is refused; files over 50 MB are skipped (reported as extraction errors).
+
+## Optional code analysis (`analyze_code`)
+Instance option "Also search Java sources and adapter/trigger files". After the normal scan, the app searches
+`*.java` files (outside `ns/`) and the `node.ndf` of every non-flow, non-document asset for strings equal to the
+name of an asset in the inventory (`ns.folder:service`, or `"ns.folder", "service"` as in `Service.doInvoke`).
+Hits are stored as `inferred` dependencies (evidence: file and line). A Java file is attributed to the services in
+the folder named like its path (`code/source/a/b/Util.java` -> `a.b.Util:*`); files that cannot be matched are
+reported as warnings. UNVERIFIED against real packages; names built at runtime are not detectable.

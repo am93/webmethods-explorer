@@ -193,3 +193,50 @@ def test_search_with_nul_does_not_match_everything(client):
     assert r.status_code in (200, 422)
     if r.status_code == 200:
         assert r.json()["total"] == 0
+
+
+async def test_code_analysis_finds_java_and_adapter_references(tmp_path):
+    root = tmp_path / "P"
+    mkpkg(root, "Core", {"util.log:write": []})
+    w(root / "App/manifest.v3", manifest())
+    # java service container "app.Util" with two services, source in code/source/app/Util.java
+    for svc in ("run", "other"):
+        w(root / f"App/ns/app/Util/{svc}/node.ndf",
+          '<Values version="2.0"><value name="svc_type">java</value></Values>')
+    java = root / "App/code/source/app/Util.java"
+    java.parent.mkdir(parents=True)
+    java.write_text('class Util { void f() throws Exception {\n'
+                    '  Service.doInvoke("util.log", "write", in);\n'
+                    '  String ghost = "nope.x:missing"; } }', encoding="utf-8")
+    # trigger-like asset mentioning a service in its node file
+    w(root / "App/ns/app/trg/node.ndf",
+      '<Values version="2.0"><value name="node_type">trigger</value>'
+      '<value name="svc">util.log:write</value></Values>')
+    engine, sf, iid, mgr = setup_db(tmp_path, root, analyze_code=True)
+    scan = await run(mgr, sf, iid)
+    assert scan.status == "succeeded"
+    with sf() as s:
+        deps = list(s.scalars(select(Dependency).where(Dependency.discovery_method == "inferred")))
+        by_src = {(d.source_package, d.relationship_type): d for d in deps}
+        assert {d.target_asset_id is not None for d in deps} == {True}
+        assert len(deps) == 3  # run, other (java) + trigger (node file)
+        assert ("App", "invokes") in by_src and ("App", "references") in by_src
+        assert all(d.evidence_source == "local_folder:code_text" and d.confidence == "inferred" for d in deps)
+        assert any(d.evidence and d.evidence.get("file") == "code/source/app/Util.java" for d in deps)
+    await run(mgr, sf, iid)  # rescan: no duplicates
+    with sf() as s:
+        assert len(list(s.scalars(select(Dependency).where(Dependency.discovery_method == "inferred")))) == 3
+    engine.dispose()
+
+
+async def test_code_analysis_is_off_by_default(tmp_path):
+    root = tmp_path / "P"
+    mkpkg(root, "Core", {"util.log:write": []})
+    w(root / "App/manifest.v3", manifest())
+    w(root / "App/ns/app/trg/node.ndf",
+      '<Values version="2.0"><value name="node_type">trigger</value><value name="svc">util.log:write</value></Values>')
+    engine, sf, iid, mgr = setup_db(tmp_path, root)
+    await run(mgr, sf, iid)
+    with sf() as s:
+        assert not list(s.scalars(select(Dependency).where(Dependency.discovery_method == "inferred")))
+    engine.dispose()

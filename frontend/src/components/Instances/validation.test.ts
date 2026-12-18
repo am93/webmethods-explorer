@@ -26,3 +26,13 @@ describe("local folder instances", () => {
     expect(body.scan_config).toEqual({ source: "folder", folder_path: "/x/Packages", concurrency: 2 });
   });
 });
+
+describe("code analysis option", () => {
+  it("is stored as scan_config.analyze_code and omitted when off", () => {
+    const base = { ...emptyDraft(), name: "R", folderPath: "/x" };
+    expect(toPayload({ ...base, analyzeCode: true }).scan_config.analyze_code).toBe(true);
+    expect(toPayload(base).scan_config).not.toHaveProperty("analyze_code");
+    const d = draftFromInstance({ id: "1", name: "R", created_at: "", updated_at: "", scan_config: { source: "folder", folder_path: "/x", analyze_code: true } });
+    expect(d.analyzeCode).toBe(true);
+  });
+});

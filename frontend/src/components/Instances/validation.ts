@@ -7,12 +7,14 @@ export interface InstanceDraft {
   /** Comma-separated glob patterns (e.g. `Acme*`); stored in scan_config.packages_include/exclude. */
   packagesInclude: string;
   packagesExclude: string;
+  /** Also search Java sources and non-flow node files for names of known assets (inferred edges). */
+  analyzeCode: boolean;
   /** scan_config of the instance being edited; unknown keys are preserved. */
   baseScanConfig: Record<string, unknown> | null;
 }
 
 export function emptyDraft(): InstanceDraft {
-  return { name: "", folderPath: "", packagesInclude: "", packagesExclude: "", baseScanConfig: null };
+  return { name: "", folderPath: "", packagesInclude: "", packagesExclude: "", analyzeCode: false, baseScanConfig: null };
 }
 
 export function draftFromInstance(i: InstanceOut): InstanceDraft {
@@ -23,6 +25,7 @@ export function draftFromInstance(i: InstanceOut): InstanceDraft {
     folderPath: typeof cfg?.folder_path === "string" ? cfg.folder_path : "",
     packagesInclude: patternsToText(cfg?.packages_include),
     packagesExclude: patternsToText(cfg?.packages_exclude),
+    analyzeCode: cfg?.analyze_code === true,
     baseScanConfig: cfg,
   };
 }
@@ -50,5 +53,6 @@ export function toPayload(d: InstanceDraft): InstanceIn {
   const exc = textToPatterns(d.packagesExclude);
   if (inc.length) cfg.packages_include = inc; else delete cfg.packages_include;
   if (exc.length) cfg.packages_exclude = exc; else delete cfg.packages_exclude;
+  if (d.analyzeCode) cfg.analyze_code = true; else delete cfg.analyze_code;
   return { name: d.name.trim(), scan_config: cfg };
 }

@@ -126,8 +126,9 @@ class FolderInventorySource:
     evidence_source = "local_folder"
     discovery_method = "static"  # dependencies are read from files, not reported by a server
 
-    def __init__(self, root: str | Path):
+    def __init__(self, root: str | Path, analyze_code: bool = False):
         self.root = Path(root)
+        self.analyze_code = analyze_code
         self._pkg_dirs: dict[str, Path] = {}
         self._warnings: list[str] = []
 
@@ -136,6 +137,9 @@ class FolderInventorySource:
 
     async def __aexit__(self, *exc: object) -> None:
         return None
+
+    def package_dir(self, package: str) -> Path | None:
+        return self._pkg_dirs.get(package)
 
     def drain_warnings(self) -> list[str]:
         w, self._warnings = self._warnings, []
@@ -288,6 +292,9 @@ class FolderInventorySource:
             problems.append(
                 f"service type '{svc_type}': calls made from inside its code are not analysed "
                 "(only references in its signature are known)"
+                if not self.analyze_code
+                else f"service type '{svc_type}': searched as text only; "
+                "calls built at runtime cannot be detected"
             )
         if problems:
             ra.references_error = "; ".join(problems)
