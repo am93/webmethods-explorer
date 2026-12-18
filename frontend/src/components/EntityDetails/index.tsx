@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
+import { parseTs } from "../../api/time";
 import type { AssetDetail, Confidence, DependencyOut } from "../../api/inventoryTypes";
 import { useAsset, useAssetDependencies, usePackages } from "../../hooks/useInventory";
 import { addPackageToGraph } from "../PackageTree/addPackage";
@@ -20,8 +21,8 @@ export function ConfidenceBadge({ confidence }: { confidence: Confidence }) {
 
 function fmt(ts: string | null) {
   if (!ts) return "never";
-  const d = new Date(ts);
-  return Number.isNaN(d.getTime()) ? ts : d.toLocaleString();
+  const d = parseTs(ts);
+  return d ? d.toLocaleString() : ts;
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {

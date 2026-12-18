@@ -1,3 +1,4 @@
+import { parseTs } from "../../api/time";
 import { useEffect, useState } from "react";
 import { Ban, Loader2, Play } from "lucide-react";
 import { ApiError } from "../../api/http";
@@ -37,8 +38,8 @@ function ScanDetail({ scan }: { scan: ScanOut }) {
   const now = useNow(active);
   const p = scan.progress;
   const cancelling = active && (cancel.isSuccess || p?.phase === "cancelling");
-  const elapsed = scan.started_at ? now - new Date(scan.started_at).getTime() : null;
-  const sinceUpdate = p?.updated_at ? now - new Date(p.updated_at).getTime() : null;
+  const elapsed = scan.started_at ? now - (parseTs(scan.started_at)?.getTime() ?? now) : null;
+  const sinceUpdate = p?.updated_at ? now - (parseTs(p.updated_at)?.getTime() ?? now) : null;
   const stale = sinceUpdate !== null && sinceUpdate > 20_000;
   const pct = p && p.packages_total > 0 ? Math.round((p.packages_done / p.packages_total) * 100) : 0;
   const hasErrors = scan.extraction_errors + scan.api_errors > 0;

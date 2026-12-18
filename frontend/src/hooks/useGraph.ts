@@ -20,7 +20,9 @@ export function useGraph({ instanceId, selection, mock }: UseGraphOptions) {
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
   const [layoutTick, setLayoutTick] = useState(0);
   const [resetTick, setResetTick] = useState(0);
-  const lastReplaceKey = useRef<string | null>(null);
+  // Key of the query whose response REPLACED the graph. Set only when that response is applied, so an
+  // aborted replace request is retried as a replace (not downgraded to a merge by the next request).
+  const appliedReplaceKey = useRef<string | null>(null);
   const ready = useMock || !!instanceId;
 
   const run = useCallback(
@@ -37,13 +39,16 @@ export function useGraph({ instanceId, selection, mock }: UseGraphOptions) {
   useEffect(() => {
     if (!ready) return;
     const ctrl = new AbortController();
-    const replace = lastReplaceKey.current !== replaceKey;
-    lastReplaceKey.current = replaceKey;
+    const replace = appliedReplaceKey.current !== replaceKey;
     const req = buildRequest(instanceId ?? "mock", selKey ? selKey.split("|") : [], state);
     setLoading(true);
     setError(null);
     run(req, ctrl.signal)
-      .then((response) => dispatch({ type: replace ? "replace" : "merge", response }))
+      .then((response) => {
+        if (ctrl.signal.aborted) return;
+        if (replace) appliedReplaceKey.current = replaceKey;
+        dispatch({ type: replace ? "replace" : "merge", response });
+      })
       .catch((e: unknown) => { if (!ctrl.signal.aborted) setError(e instanceof Error ? e.message : String(e)); })
       .finally(() => { if (!ctrl.signal.aborted) setLoading(false); });
     return () => ctrl.abort();

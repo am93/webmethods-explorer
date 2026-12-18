@@ -1,5 +1,8 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
+import { parseTs } from "../../api/time";
+
+const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
 
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -23,6 +26,14 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
         role="dialog"
         aria-modal="true"
         aria-label={title}
+        onKeyDown={(e) => {
+          if (e.key !== "Tab" || !ref.current) return;
+          const items = [...ref.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null || el === document.activeElement);
+          if (!items.length) { e.preventDefault(); return; }
+          const first = items[0], last = items[items.length - 1], active = document.activeElement;
+          if (e.shiftKey && (active === first || active === ref.current)) { e.preventDefault(); last.focus(); }
+          else if (!e.shiftKey && active === last) { e.preventDefault(); first.focus(); }
+        }}
         className={`flex max-h-full w-full flex-col rounded-md border border-line bg-panel text-sm shadow-2xl outline-none ${wide ? "max-w-4xl" : "max-w-xl"}`}
       >
         <div className="flex h-10 shrink-0 items-center border-b border-line px-4">
@@ -59,8 +70,8 @@ export function Field({ label, error, hint, children }: { label: string; error?:
 
 export function fmtTime(s: string | null | undefined): string {
   if (!s) return "-";
-  const d = new Date(s);
-  return Number.isNaN(d.getTime()) ? s : d.toLocaleString();
+  const d = parseTs(s);
+  return d ? d.toLocaleString() : s;
 }
 
 export function fmtDuration(s: number | null | undefined): string {

@@ -1,9 +1,13 @@
+import { useEffect, useState } from "react";
 import { Crosshair, Eye, Plus, Search, X } from "lucide-react";
 import type { AssetOut, DeprecatedFilter, ExtractionStatus, SearchFilters } from "../../api/inventoryTypes";
 import { useAssetTypes, useInventorySearch, usePackages } from "../../hooks/useInventory";
 import { selectionStore } from "../../stores/selectionStore";
 import { AssetTypeIcon, ExtractionBadge } from "../PackageTree/assetIcon";
 import { emptyFilters, isSearchActive, type SearchState } from "./searchState";
+
+const PAGE_SIZE = 50;
+const MAX_PAGE = 500; // backend MAX_LIMIT
 
 const selectCls = "min-w-0 flex-1 rounded border border-line bg-surface px-1.5 py-1 text-xs text-ink focus:border-accent focus:outline-none";
 
@@ -24,7 +28,7 @@ export function SearchControls({
           placeholder="Search assets…"
           value={value.q}
           onChange={(e) => onChange({ ...value, q: e.target.value })}
-          className="w-full rounded border border-line bg-surface py-1 pl-7 pr-7 text-sm placeholder:text-muted focus:border-accent focus:outline-none"
+          className="w-full rounded border border-line bg-surface py-1 pl-7 pr-7 text-sm placeholder:text-muted focus:border-accent focus:outline-none [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-cancel-button]:appearance-none"
         />
         {value.q && (
           <button aria-label="Clear search" onClick={() => onChange({ ...value, q: "" })} className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted hover:text-ink">
@@ -87,7 +91,10 @@ export function SearchResults({
   // `value` must already be debounced by the caller (this component mounts when typing starts).
   const debounced = value;
   const active = isSearchActive(debounced.q);
-  const { data, isFetching, error } = useInventorySearch({ q: debounced.q, instance_id: instanceId, filters: debounced.filters }, active);
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  // a new query starts again at the first page
+  useEffect(() => setLimit(PAGE_SIZE), [debounced.q, debounced.filters, instanceId]);
+  const { data, isFetching, error } = useInventorySearch({ q: debounced.q, instance_id: instanceId, filters: debounced.filters, limit }, active);
   if (!active) return <div className="p-3 text-xs text-muted">Type at least 2 characters to search.</div>;
   if (error) return <div role="alert" className="p-3 text-xs text-red-400">Search failed: {(error as Error).message}</div>;
   if (!data) return <div className="p-3 text-xs text-muted">Searching…</div>;
@@ -100,6 +107,18 @@ export function SearchResults({
         <div className="p-3 text-xs text-muted">No assets match.</div>
       ) : (
         <ul aria-label="Search results">{data.items.map((a) => <ResultRow key={a.id} a={a} onReveal={onReveal} />)}</ul>
+      )}
+      {data.total > data.items.length && limit < MAX_PAGE && (
+        <button
+          onClick={() => setLimit((l) => Math.min(MAX_PAGE, l + PAGE_SIZE))}
+          disabled={isFetching}
+          className="m-2 rounded border border-line px-2 py-1 text-xs hover:bg-line disabled:opacity-50"
+        >
+          Show more ({data.items.length} of {data.total})
+        </button>
+      )}
+      {data.total > data.items.length && limit >= MAX_PAGE && (
+        <div className="px-2 pb-2 text-[11px] text-muted">Showing the first {MAX_PAGE}. Narrow the search or add a filter to see the rest.</div>
       )}
     </div>
   );

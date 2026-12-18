@@ -98,3 +98,14 @@ test("scrolling is not forced back to the clicked row", async () => {
   fireEvent.scroll(tree);
   expect(tree.scrollTop).toBe(120); // used to snap back to the focused row on every render
 });
+
+test("keyboard Enter on a package row shows its details and expands it", async () => {
+  renderBrowser();
+  const tree = await screen.findByRole("tree");
+  await screen.findByRole("treeitem", { name: /OrderPkg/ });
+  fireEvent.focus(tree);
+  fireEvent.keyDown(tree, { key: "ArrowDown" }); // CommonPkg
+  fireEvent.keyDown(tree, { key: "Enter" });
+  expect(selectionStore.getState().activePackage).toBe("CommonPkg");
+  await screen.findByText("common");
+});
