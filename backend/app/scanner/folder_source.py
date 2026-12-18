@@ -20,7 +20,8 @@ the user); anything not seen in those samples is marked ``UNVERIFIED`` and is su
 Dependencies found are STATIC (read from files): ``invokes`` (flow steps) and ``uses_document``
 (``rec_ref`` values - VERIFIED on a real ``node.ndf``: every ``recref`` field of ``svc_sig/sig_in`` and
 ``sig_out`` carries ``<value name="rec_ref">ns:docType</value>``; also looked for in ``flow.xml``
-pipeline maps, where it is UNVERIFIED) and ``invokes`` from a circuit breaker's ``serviceToInvoke`` (UNVERIFIED format).
+pipeline maps, where it is UNVERIFIED) and ``invokes`` from a circuit breaker's ``serviceToInvoke``
+(UNVERIFIED format).
 Calls made from inside Java/C/adapter code are NOT visible: such assets carry a
 ``references_error`` saying so.
 """
