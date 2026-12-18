@@ -117,11 +117,13 @@ export default function ScansPanel({ initialInstanceId, onClose }: { initialInst
   const instanceId = picked && list.some((i) => i.id === picked) ? picked : (storeInstance ?? list[0]?.id ?? null);
 
   const [kind, setKind] = useState<ScanKind>("incremental");
-  const [pkg, setPkg] = useState("");
+  const selectedPackage = useSelection((s) => s.activePackage);
+  const [pkg, setPkg] = useState(selectedPackage ?? "");
   const [viewId, setViewId] = useState<string | null>(null);
   const [startedId, setStartedId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const packages = usePackages(kind === "package" ? instanceId : null);
+  const codeKind: ScanKind = kind === "incremental" ? "code_incremental" : "code";
   const history = useScans(instanceId, { limit: 25 });
   const start = useStartScan();
 
@@ -138,13 +140,13 @@ export default function ScansPanel({ initialInstanceId, onClose }: { initialInst
   }, [instanceId]);
 
   const pkgNames = packages.data?.items.map((p) => p.name) ?? [];
-  const chosenPkg = pkg || pkgNames[0] || "";
+  const chosenPkg = pkgNames.includes(pkg) ? pkg : (pkgNames[0] ?? "");
 
   const run = (k: ScanKind = kind) => {
     if (!instanceId) return;
     setNotice(null);
     start.mutate(
-      { instanceId, kind: k, pkg: k === "package" ? chosenPkg : undefined },
+      { instanceId, kind: k, pkg: k === "package" || (k.startsWith("code") && kind === "package") ? chosenPkg : undefined },
       {
         onSuccess: (s) => { setStartedId(s.id); setViewId(null); },
         onError: (err) => {
@@ -199,15 +201,17 @@ export default function ScansPanel({ initialInstanceId, onClose }: { initialInst
           </button>
           <button
             className={btn}
-            onClick={() => run("code")}
-            disabled={!instanceId || start.isPending || busy}
-            title="Only searches Java sources and adapter/trigger files for references to known assets. Does not re-read the packages."
+            onClick={() => run(codeKind)}
+            disabled={!instanceId || start.isPending || busy || (kind === "package" && !chosenPkg)}
+            title={`Only searches Java sources and adapter/trigger files for references to known assets; does not re-read the packages. ${
+              kind === "package" ? `Scope: package ${chosenPkg}.` : kind === "incremental" ? "Scope: only packages whose files changed since their last code scan." : "Scope: all packages."
+            }`}
           >
-            Re-scan code only
+            Re-scan code only{kind === "package" ? " (package)" : kind === "incremental" ? " (changed)" : " (all)"}
           </button>
         </div>
         <p className="text-[11px] text-muted">
-          "Re-scan code only" repeats just the text search of Java and similar files over the already scanned inventory. Incremental skips assets whose checksum is unchanged. Only a complete scan can mark assets as removed; a partial, failed, cancelled or interrupted scan never removes assets.
+          "Re-scan code only" repeats just the text search of Java and similar files over the already scanned inventory, for the scan type chosen above: Package = the selected package, Incremental = packages whose files or set of known assets changed since their last code scan, Full = all packages. Incremental skips assets whose checksum is unchanged. Only a complete scan can mark assets as removed; a partial, failed, cancelled or interrupted scan never removes assets.
         </p>
         {!list.length && <div className="text-xs text-muted">No instances configured.</div>}
         {notice && <div role="alert" className="rounded border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-300">{notice}</div>}

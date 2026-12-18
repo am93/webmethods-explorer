@@ -9,7 +9,7 @@ export const scansApi = {
   },
   get: (id: string) => request<ScanOut>("GET", `/api/scans/${enc(id)}`),
   start: (instance_id: string, kind: ScanKind, pkg?: string) =>
-    request<ScanOut>("POST", "/api/scans", { instance_id, kind, ...(kind === "package" ? { package: pkg } : {}) }),
+    request<ScanOut>("POST", "/api/scans", { instance_id, kind, ...(pkg ? { package: pkg } : {}) }),
   cancel: (id: string) => request<ScanOut>("POST", `/api/scans/${enc(id)}/cancel`),
   errors: (id: string, limit = 20, offset = 0) =>
     request<Page<ScanErrorOut>>("GET", `/api/scans/${enc(id)}/errors?limit=${limit}&offset=${offset}`),
