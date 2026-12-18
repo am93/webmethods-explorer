@@ -18,6 +18,7 @@ export default function InstanceForm({ instance, onDone, onCancel }: { instance?
   const test = useTestInstance();
   const set = <K extends keyof InstanceDraft>(k: K, v: InstanceDraft[K]) => setDraft((d) => ({ ...d, [k]: v }));
   const fixture = draft.source === "fixture";
+  const folder = draft.source === "folder";
 
   const submit = (ev: React.FormEvent) => {
     ev.preventDefault();
@@ -54,11 +55,30 @@ export default function InstanceForm({ instance, onDone, onCancel }: { instance?
 
       <fieldset className="flex gap-4 text-xs">
         <legend className="sr-only">Source</legend>
-        <label className="flex items-center gap-1.5"><input type="radio" name="source" checked={!fixture} onChange={() => set("source", "is")} /> Integration Server</label>
+        <label className="flex items-center gap-1.5"><input type="radio" name="source" checked={draft.source === "is"} onChange={() => set("source", "is")} /> Integration Server (REST)</label>
+        <label className="flex items-center gap-1.5"><input type="radio" name="source" checked={folder} onChange={() => set("source", "folder")} /> Local folder (copy of packages)</label>
         <label className="flex items-center gap-1.5"><input type="radio" name="source" checked={fixture} onChange={() => set("source", "fixture")} /> Demo (fixture) source</label>
       </fieldset>
 
-      {fixture ? (
+      {folder ? (
+        <>
+          <Field
+            label="Packages folder"
+            error={errors.folderPath}
+            hint="A copy of the Integration Server Packages folder (each package has a manifest.v3), or a single package. It is only read, never changed. No server connection is made."
+          >
+            <input className={`${input} font-mono`} value={draft.folderPath} onChange={(e) => set("folderPath", e.target.value)} placeholder={"D:\\Dev\\repo\\IS\\Packages"} />
+          </Field>
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="Scan only packages (optional)" hint="Comma-separated patterns, e.g. Acme*, Billing*">
+              <input className={`${input} font-mono`} value={draft.packagesInclude} onChange={(e) => set("packagesInclude", e.target.value)} />
+            </Field>
+            <Field label="Skip packages (optional)" hint="e.g. Wm*, Default">
+              <input className={`${input} font-mono`} value={draft.packagesExclude} onChange={(e) => set("packagesExclude", e.target.value)} />
+            </Field>
+          </div>
+        </>
+      ) : fixture ? (
         <Field label="Fixture directory" error={errors.fixtureDir} hint="Offline demo: reads recorded Integration Server responses from this directory instead of connecting.">
           <input className={`${input} font-mono`} value={draft.fixtureDir} onChange={(e) => set("fixtureDir", e.target.value)} placeholder="/path/to/fixtures" />
         </Field>
@@ -139,7 +159,7 @@ export default function InstanceForm({ instance, onDone, onCancel }: { instance?
           <span className="ml-2 text-[11px] text-muted">Tests the saved settings.</span>
           {test.data && <TestResultView result={test.data} />}
           {test.error && <div role="alert" className="mt-2 text-xs text-red-400">Test failed: {(test.error as Error).message}</div>}
-          <DiagnosticsPanel instanceId={instance.id} />
+          <DiagnosticsPanel instanceId={instance.id} folder={folder} />
         </div>
       )}
 

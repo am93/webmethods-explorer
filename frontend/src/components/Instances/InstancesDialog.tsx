@@ -46,7 +46,7 @@ export default function InstancesDialog({ startWithAdd, onClose }: { startWithAd
                     <div className="min-w-0 flex-1">
                       <div className="truncate font-medium">{i.name}</div>
                       <div className="truncate font-mono text-[11px] text-muted">
-                        {fixture ? `demo fixture: ${String(i.scan_config?.fixture_dir ?? "")}` : `${i.protocol}://${i.host}:${i.port} as ${i.username}`}
+                        {i.scan_config?.source === "folder" ? `local folder: ${String(i.scan_config?.folder_path ?? "")}` : fixture ? `demo fixture: ${String(i.scan_config?.fixture_dir ?? "")}` : `${i.protocol}://${i.host}:${i.port} as ${i.username}`}
                         {!fixture && !i.verify_tls && <span className="ml-2 text-amber-400">TLS verify off</span>}
                       </div>
                     </div>

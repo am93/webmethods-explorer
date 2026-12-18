@@ -5,6 +5,7 @@ short body excerpt (credentials scrubbed) so unverified API assumptions can be c
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import Any
@@ -14,6 +15,7 @@ from pydantic import SecretStr
 
 from app.api.deps import CredentialStoreDep, SessionDep
 from app.database.models import IntegrationServerInstance
+from app.scanner.folder_source import survey
 from app.scanner.is_connector import ISConnector, ISConnectorConfig
 from app.version import get_version_info
 
@@ -28,6 +30,17 @@ async def run_diagnostics(
     inst = s.get(IntegrationServerInstance, iid)
     if inst is None:
         raise HTTPException(404, "Instance not found")
+    cfg = inst.scan_config or {}
+    if cfg.get("source") == "folder":
+        # Structure-only survey of the local folder (no names, no contents): safe to share.
+        result = await asyncio.to_thread(survey, str(cfg.get("folder_path") or ""))
+        return {
+            "app": get_version_info(),
+            "generated_at": datetime.now(UTC).isoformat(),
+            "kind": "folder_survey",
+            "note": "Counts and XML element/attribute names only - no file names, asset names or contents.",
+            "survey": result,
+        }
     password = store.resolve(inst.credential_ref)
     if not password:
         raise HTTPException(409, "No password available for this instance (credential store / env variable)")

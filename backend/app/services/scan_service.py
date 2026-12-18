@@ -50,6 +50,7 @@ from app.dependencies.resolver import RawRef, resolve_references, store_dependen
 from app.scanner.asset_scanner import split_qualified_name
 from app.scanner.asset_types import REGISTRY
 from app.scanner.fixture_source import FixtureInventorySource
+from app.scanner.folder_source import FolderInventorySource
 from app.scanner.inventory_source import (
     AssetKey,
     InventorySource,
@@ -66,6 +67,8 @@ from app.services.credentials import KeyringCredentialStore
 log = logging.getLogger("wm_explorer.scan")
 T = TypeVar("T")
 
+# dependency discovery methods produced by an inventory source (replaced on rescan)
+_SOURCE_METHODS = ("server_reported", "static")
 KINDS = ("full", "incremental", "package")
 ACTIVE_STATUSES = ("queued", "running")
 SourceFactory = Callable[[IntegrationServerInstance], "InventorySource | Awaitable[InventorySource]"]
@@ -98,6 +101,11 @@ def default_source_factory(app: FastAPI) -> SourceFactory:
             if not fixture_dir:
                 raise SourceError("scan_config.fixture_dir is required for source=fixture", retryable=False)
             return FixtureInventorySource(Path(fixture_dir), latency_s=float(cfg.get("fixture_latency_s", 0)))
+        if cfg.get("source") == "folder":
+            folder = str(cfg.get("folder_path") or "").strip()
+            if not folder:
+                raise SourceError("scan_config.folder_path is required for source=folder", retryable=False)
+            return FolderInventorySource(Path(folder))
         store = getattr(app.state, "credential_store", None) or KeyringCredentialStore()
         password = store.resolve(instance.credential_ref)
         if password is None:
@@ -244,6 +252,7 @@ def _asset_errors(ra: RawAsset) -> list[ErrorRec]:
 def _persist_package(
     sf, instance_id: str, scan_id: str, info: PackageInfo, assets: list[RawAsset],
     warnings: list[tuple[str, str]], evidence_source: str, *, force: bool,
+    discovery_method: str = "server_reported",
 ) -> PackageOutcome:
     """One transaction for the whole package (all-or-nothing)."""
     now = utcnow()
@@ -319,20 +328,23 @@ def _persist_package(
             if changed or force or retry:
                 out.changed_ids.append(a.id)
                 for e in ra.references:
-                    out.refs.append(_raw_ref(ra, info.name, e, "references", a.id, evidence_source))
+                    out.refs.append(_raw_ref(ra, info.name, e, "references", a.id, evidence_source, discovery_method))
                 for e in ra.dependents:
-                    out.refs.append(_raw_ref(ra, info.name, e, "dependents", a.id, evidence_source))
+                    out.refs.append(_raw_ref(ra, info.name, e, "dependents", a.id, evidence_source, discovery_method))
         _insert_errors(s, scan_id, instance_id, errors)
     out.counters = c
     return out
 
 
-def _raw_ref(ra: RawAsset, pkg: str, e, kind: str, owner_id: str, evidence_source: str) -> RawRef:
+def _raw_ref(
+    ra: RawAsset, pkg: str, e, kind: str, owner_id: str, evidence_source: str,
+    discovery_method: str = "server_reported",
+) -> RawRef:
     return RawRef(
         owner_qualified_name=ra.qualified_name, owner_package=pkg, other_qualified_name=e.qualified_name,
         kind=kind, owner_type=ra.asset_type, other_type=e.asset_type, other_package=e.package,
         relationship_type=e.relationship_type, evidence_source=evidence_source,
-        evidence={"reported_by": owner_id},
+        discovery_method=discovery_method, evidence={"reported_by": owner_id},
     )  # fmt: skip
 
 
@@ -345,7 +357,7 @@ def _refresh_dependencies(
             s.execute(
                 delete(Dependency).where(
                     Dependency.instance_id == instance_id,
-                    Dependency.discovery_method == "server_reported",
+                    Dependency.discovery_method.in_(_SOURCE_METHODS),
                     or_(
                         Dependency.source_asset_id.in_(chunk),
                         Dependency.evidence["reported_by"].as_string().in_(chunk),
@@ -366,7 +378,7 @@ def _reresolve_unresolved(s: Session, instance_id: str, scan_id: str) -> None:
         select(Dependency, Asset)
         .join(Asset, Asset.id == Dependency.source_asset_id)
         .where(Dependency.instance_id == instance_id, Dependency.resolution_status == "unresolved",
-               Dependency.target_asset_id.is_(None), Dependency.discovery_method == "server_reported",
+               Dependency.target_asset_id.is_(None), Dependency.discovery_method.in_(_SOURCE_METHODS),
                Asset.removed_at.is_(None))
     ).all()  # fmt: skip
     if not rows:
@@ -796,6 +808,7 @@ class ScanManager:
                     out = await self._db(
                         _persist_package, self.sf, iid, run.scan_id, info, fetched.assets, fetched.warnings,
                         source.evidence_source, force=run.kind == "full",
+                        discovery_method=getattr(source, "discovery_method", "server_reported"),
                     )  # fmt: skip
                 run.counters.add(out.counters)
                 run.counters.packages_scanned += 1
