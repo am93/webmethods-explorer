@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { inventoryApi } from "../api/inventoryApi";
 import type { SearchQuery } from "../api/inventoryTypes";
 
@@ -30,4 +30,7 @@ export const useAssetDependencies = (id: string | null, direction: "outgoing" | 
   });
 
 export const useInventorySearch = (query: SearchQuery, enabled: boolean) =>
-  useQuery({ queryKey: ["inv", "search", query], queryFn: () => inventoryApi.search(query), enabled });
+  useQuery({
+    queryKey: ["inv", "search", query], queryFn: () => inventoryApi.search(query), enabled,
+    placeholderData: keepPreviousData, // 'Show more' keeps the current rows visible while the next page loads
+  });

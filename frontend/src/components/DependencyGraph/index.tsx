@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Background, Controls, MarkerType, MiniMap, ReactFlow, ReactFlowProvider, useNodesState, useReactFlow,
+  Background, Controls, MarkerType, MiniMap, ReactFlow, ReactFlowProvider, useNodesInitialized, useNodesState, useReactFlow,
   type Edge, type OnNodesChange,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
@@ -59,7 +59,13 @@ function Inner({ selection, onSelectNode, instanceId, mock }: DependencyGraphPro
 
   // Fresh layout (reset / direction change) discards manual positions.
   useEffect(() => { manual.current = {}; }, [g.layoutDir, g.state.filters, g.state.direction]);
-  useEffect(() => { rf.fitView({ duration: 200, padding: 0.15 }).catch(() => {}); }, [g.positions, rf]);
+  // Fit AFTER React Flow has measured the nodes (fitting earlier frames stale/unsized nodes).
+  const initialized = useNodesInitialized();
+  useEffect(() => {
+    if (!initialized) return;
+    const id = requestAnimationFrame(() => { rf.fitView({ duration: 200, padding: 0.15 }).catch(() => {}); });
+    return () => cancelAnimationFrame(id);
+  }, [g.positions, initialized, rf]);
 
   const onNodesChange: OnNodesChange<FlowNode> = useCallback((changes) => {
     for (const c of changes) {

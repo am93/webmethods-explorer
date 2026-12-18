@@ -1,4 +1,5 @@
-import type { InventoryApi, SearchQuery } from "./inventoryTypes";
+import { request } from "./http";
+import type { InventoryApi, Page, PackageOut, SearchQuery } from "./inventoryTypes";
 import { mockInventoryApi } from "../components/PackageTree/mockInventory";
 
 /** Build the GET /search query string; empty filters are omitted. */
@@ -20,17 +21,23 @@ export function isMockInventory(): boolean {
   return typeof window !== "undefined" && new URLSearchParams(window.location.search).get("mockInventory") === "1";
 }
 
-async function get<T>(path: string): Promise<T> {
-  const res = await fetch(path);
-  if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
-  return res.json() as Promise<T>;
-}
+const get = <T>(path: string): Promise<T> => request<T>("GET", path);
 
 const enc = encodeURIComponent;
 
 const realApi: InventoryApi = {
   listInstances: () => get("/api/instances"),
-  listPackages: (iid) => get(`/api/instances/${enc(iid)}/packages?limit=500`),
+  listPackages: async (iid) => {
+    // The API caps a page at 500: read all pages so large folders are not silently truncated.
+    const first = await get<Page<PackageOut>>(`/api/instances/${enc(iid)}/packages?limit=500&offset=0`);
+    const items = [...first.items];
+    while (items.length < first.total) {
+      const page = await get<Page<PackageOut>>(`/api/instances/${enc(iid)}/packages?limit=500&offset=${items.length}`);
+      if (!page.items.length) break;
+      items.push(...page.items);
+    }
+    return { ...first, items };
+  },
   packageTree: (iid, pkg, path) =>
     get(`/api/instances/${enc(iid)}/packages/${enc(pkg)}/tree?path=${enc(path)}`),
   asset: (id) => get(`/api/assets/${enc(id)}`),

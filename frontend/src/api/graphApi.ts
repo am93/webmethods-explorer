@@ -1,14 +1,8 @@
+import { request } from "./http";
 import type { GraphRequest, GraphResponse } from "./graphTypes";
 
-export async function fetchGraph(req: GraphRequest, signal?: AbortSignal): Promise<GraphResponse> {
-  const res = await fetch("/api/dependencies/graph", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(req),
-    signal,
-  });
-  if (!res.ok) throw new Error(`graph: HTTP ${res.status}`);
-  return (await res.json()) as GraphResponse;
+export function fetchGraph(req: GraphRequest, signal?: AbortSignal): Promise<GraphResponse> {
+  return request<GraphResponse>("POST", "/api/dependencies/graph", req, signal);
 }
 
 export function isMockMode(): boolean {

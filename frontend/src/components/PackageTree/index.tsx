@@ -105,6 +105,19 @@ function PackageTree({ instanceId }: { instanceId: string }) {
   // Scroll the focused row into view ONLY after keyboard navigation or a reveal request. It must not
   // run on every render: that snapped the list back to the clicked row whenever the user scrolled away
   // (jerky scrolling, and a package that was expanded could not be scrolled past).
+  const [viewportH, setViewportH] = useState(FALLBACK_VIEWPORT);
+  const hasRows = rows.length > 0;
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const update = () => setViewportH(el.clientHeight || FALLBACK_VIEWPORT);
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasRows]);
+
   const revealFocus = useRef(false);
   useEffect(() => {
     const el = scroller.current;
@@ -174,7 +187,10 @@ function PackageTree({ instanceId }: { instanceId: string }) {
       case " ":
         e.preventDefault();
         if (cur.kind === "asset") selectAsset(cur, { ctrl: e.ctrlKey || e.metaKey, shift: false });
-        else toggle(cur);
+        else {
+          if (cur.kind === "package") selectionStore.setActivePackage(cur.pkg);
+          toggle(cur);
+        }
         break;
       case "a":
         if (e.ctrlKey || e.metaKey) { e.preventDefault(); selectionStore.setSelected(assetOrder); }
@@ -216,7 +232,7 @@ function PackageTree({ instanceId }: { instanceId: string }) {
   };
 
   // Hand-rolled windowing.
-  const viewport = scroller.current?.clientHeight || FALLBACK_VIEWPORT;
+  const viewport = viewportH;
   const start = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
   const end = Math.min(rows.length, Math.ceil((scrollTop + viewport) / ROW_HEIGHT) + OVERSCAN);
 
@@ -332,6 +348,9 @@ export default function PackageBrowser() {
   useEffect(() => {
     if (instanceId !== storeInstance) selectionStore.setInstance(instanceId);
   }, [instanceId, storeInstance]);
+
+  // A package/type filter from one instance is meaningless (and invisible) in another one.
+  useEffect(() => setSearch(emptySearch), [instanceId]);
 
   const onReveal = (a: AssetOut) => {
     setSearch((s) => ({ ...s, q: "" }));
