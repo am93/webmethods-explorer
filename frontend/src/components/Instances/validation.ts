@@ -2,7 +2,7 @@ import type { InstanceIn, InstanceOut } from "../../api/managementTypes";
 
 export interface InstanceDraft {
   name: string;
-  source: "is" | "fixture";
+  source: "is" | "fixture" | "folder";
   protocol: "http" | "https";
   host: string;
   port: string;
@@ -14,6 +14,8 @@ export interface InstanceDraft {
   caBundlePath: string;
   timeoutS: string;
   fixtureDir: string;
+  /** Local copy of an Integration Server `Packages` folder (read from disk, no connection). */
+  folderPath: string;
   /** Comma-separated glob patterns (e.g. `Acme*`); stored in scan_config.packages_include/exclude. */
   packagesInclude: string;
   packagesExclude: string;
@@ -22,11 +24,12 @@ export interface InstanceDraft {
 }
 
 export const FIXTURE_HOST = "fixture.local";
+export const FOLDER_HOST = "local-folder";
 
 export function emptyDraft(): InstanceDraft {
   return {
     name: "", source: "is", protocol: "http", host: "", port: "5555", username: "Administrator", password: "",
-    credentialEnv: "", verifyTls: true, caBundlePath: "", timeoutS: "30", fixtureDir: "",
+    credentialEnv: "", verifyTls: true, caBundlePath: "", timeoutS: "30", fixtureDir: "", folderPath: "",
     packagesInclude: "", packagesExclude: "", baseScanConfig: null,
   };
 }
@@ -34,10 +37,11 @@ export function emptyDraft(): InstanceDraft {
 export function draftFromInstance(i: InstanceOut): InstanceDraft {
   const cfg = i.scan_config;
   const fixture = cfg?.source === "fixture";
+  const folder = cfg?.source === "folder";
   return {
     ...emptyDraft(),
     name: i.name,
-    source: fixture ? "fixture" : "is",
+    source: fixture ? "fixture" : folder ? "folder" : "is",
     protocol: i.protocol === "https" ? "https" : "http",
     host: i.host,
     port: String(i.port),
@@ -46,6 +50,7 @@ export function draftFromInstance(i: InstanceOut): InstanceDraft {
     caBundlePath: i.ca_bundle_path ?? "",
     timeoutS: String(i.timeout_s),
     fixtureDir: fixture && typeof cfg?.fixture_dir === "string" ? cfg.fixture_dir : "",
+    folderPath: folder && typeof cfg?.folder_path === "string" ? cfg.folder_path : "",
     packagesInclude: fixture ? "" : patternsToText(cfg?.packages_include),
     packagesExclude: fixture ? "" : patternsToText(cfg?.packages_exclude),
     baseScanConfig: fixture ? null : cfg,
@@ -71,6 +76,10 @@ export function validateDraft(d: InstanceDraft, ctx: { editing: boolean }): Draf
     if (!d.fixtureDir.trim()) e.fixtureDir = "Fixture directory is required";
     return e;
   }
+  if (d.source === "folder") {
+    if (!d.folderPath.trim()) e.folderPath = "Folder path is required";
+    return e;
+  }
   const host = d.host.trim();
   if (!host) e.host = "Host is required";
   else if (/[\s/]/.test(host) || host.includes("://")) e.host = "Enter a bare host name or IP (no scheme, path or spaces)";
@@ -93,6 +102,13 @@ function scanConfigFor(d: InstanceDraft): Record<string, unknown> {
 }
 
 export function toPayload(d: InstanceDraft): InstanceIn {
+  if (d.source === "folder") {
+    return {
+      name: d.name.trim(), host: FOLDER_HOST, port: 1, protocol: "http", username: "-", verify_tls: true,
+      ca_bundle_path: null, timeout_s: 30,
+      scan_config: { ...scanConfigFor(d), source: "folder", folder_path: d.folderPath.trim() },
+    };
+  }
   if (d.source === "fixture") {
     return {
       name: d.name.trim(), host: FIXTURE_HOST, port: 5555, protocol: "http", username: "fixture", verify_tls: true,

@@ -16,6 +16,8 @@ from app.api.deps import (
 from app.api.schemas import InstanceIn, InstanceOut
 from app.database import repository as repo
 from app.database.models import IntegrationServerInstance
+from app.scanner.folder_source import FolderInventorySource
+from app.scanner.inventory_source import SourceError
 from app.services.credentials import CredentialError, CredentialStore, env_ref
 
 log = logging.getLogger("wm_explorer.instances")
@@ -138,6 +140,8 @@ def test_instance(
     tester: TesterDep,
 ):
     inst = _require(s, iid)
+    if (inst.scan_config or {}).get("source") == "folder":
+        return _test_folder(str((inst.scan_config or {}).get("folder_path") or ""))
     target = ConnectionTarget(
         host=inst.host, port=inst.port, protocol=inst.protocol, username=inst.username,
         verify_tls=inst.verify_tls, timeout_s=inst.timeout_s, ca_bundle_path=inst.ca_bundle_path,
@@ -149,3 +153,23 @@ def test_instance(
         log.warning("Connection test failed for %s: %s", inst.id, type(exc).__name__)
         return TestResult(ok=False, error_category="other",
                           steps=[{"name": "connector", "ok": False, "detail": type(exc).__name__}])
+
+
+def _test_folder(path: str) -> TestResult:
+    """'Connection test' of a local-folder instance: is it readable and does it hold packages?"""
+    import asyncio
+
+    async def run() -> TestResult:
+        try:
+            pkgs = await FolderInventorySource(path).list_packages()
+        except SourceError as exc:
+            return TestResult(ok=False, error_category="other",
+                              steps=[{"name": "folder", "ok": False, "detail": str(exc)}])
+        bad = sum(1 for p in pkgs if p.raw and "manifest_error" in p.raw)
+        return TestResult(
+            ok=True,
+            steps=[{"name": "folder", "ok": True, "detail": f"{len(pkgs)} packages found"
+                    + (f" ({bad} with an unreadable manifest.v3)" if bad else "")}],
+        )
+
+    return asyncio.run(run())

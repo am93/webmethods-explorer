@@ -81,7 +81,7 @@ for _info in (
     AssetTypeInfo("adapter_service", "Adapter service", ("adapterService", "Adapter Service")),  # (real)
     AssetTypeInfo(
         "document", "Document type",
-        ("documentType", "record", "Document Type",
+        ("documentType", "record", "Document Type",  # "record" = node_type of a document type in node.ndf
          # (real) document-type flavours; the exact flavour is kept in asset.subtype
          "PUBLISHABLE_DOCUMENT_TYPE_ASSET", "NON_PUBLISHABLE_DOCUMENT_TYPE_ASSET",
          "ANONYMOUS_DOCUMENT_ASSET", "RUNTIME_NOTIFICATION_DOCUMENT_TYPE_ASSET"),

@@ -5,7 +5,7 @@ import re
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 MAX_LIMIT = 500
 _HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$|^\[[0-9A-Fa-f:.]+\]$")
@@ -38,6 +38,13 @@ class InstanceIn(BaseModel):
     @classmethod
     def _null_scan_config(cls, v: Any) -> Any:
         return {} if v is None else v
+
+    @model_validator(mode="after")
+    def _folder_needs_path(self) -> InstanceIn:
+        cfg = self.scan_config
+        if cfg.get("source") == "folder" and not str(cfg.get("folder_path") or "").strip():
+            raise ValueError("scan_config.folder_path is required for a local-folder instance")
+        return self
 
     @field_validator("name", "username")
     @classmethod
