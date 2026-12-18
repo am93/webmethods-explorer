@@ -8,7 +8,6 @@ Produces <out>/WebMethodsExplorer-<tag>-<windows|linux>-x64.zip (plus .sha256) c
     WebMethodsExplorer/
         WebMethodsExplorer[.exe]   + _internal/   (PyInstaller one-folder runtime)
         README.txt  LICENSE.txt
-        config/instances.example.yaml
         data/  logs/  backups/
 """
 from __future__ import annotations
@@ -87,8 +86,6 @@ def assemble(pyi_out: Path, stage: Path) -> Path:
     shutil.copytree(pyi_out, folder, symlinks=True)
     shutil.copy2(PACKAGING / "README.txt", folder / "README.txt")
     shutil.copy2(PACKAGING / "LICENSE.txt", folder / "LICENSE.txt")
-    (folder / "config").mkdir()
-    shutil.copy2(ROOT / "config" / "instances.example.yaml", folder / "config" / "instances.example.yaml")
     for d in ("data", "logs", "backups"):
         (folder / d).mkdir()
         # Empty dirs are not reliably preserved by all unzip tools; the app recreates them anyway.

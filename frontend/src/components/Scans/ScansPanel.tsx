@@ -14,7 +14,7 @@ import { ScanStatusBadge } from "./ScanStatusBadge";
 const COUNTERS: [keyof ScanOut, string][] = [
   ["packages_scanned", "Packages"], ["assets_discovered", "Discovered"], ["assets_updated", "Updated"],
   ["assets_unchanged", "Unchanged"], ["assets_removed", "Removed"], ["dependencies_discovered", "Dependencies"],
-  ["unresolved_references", "Unresolved"], ["extraction_errors", "Extraction errors"], ["api_errors", "API errors"],
+  ["unresolved_references", "Unresolved"], ["extraction_errors", "Extraction errors"], ["api_errors", "Scan errors"],
 ];
 
 function useNow(enabled: boolean): number {
@@ -76,7 +76,7 @@ function ScanDetail({ scan }: { scan: ScanOut }) {
           )}
           {cancelling && (
             <div role="status" className="mt-1 text-[11px] text-amber-300">
-              Cancel requested. Aborting in-flight server calls; already-saved packages are kept and nothing will be marked removed.
+              Cancel requested. Stopping after the current package; already-saved packages are kept and nothing will be marked removed.
             </div>
           )}
           {stale && !cancelling && (

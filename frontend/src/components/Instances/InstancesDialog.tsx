@@ -39,16 +39,12 @@ export default function InstancesDialog({ startWithAdd, onClose }: { startWithAd
           {!list.isLoading && !items.length && <div className="rounded border border-dashed border-line p-4 text-center text-xs text-muted">No instances yet.</div>}
           <ul className="divide-y divide-line rounded border border-line">
             {items.map((i) => {
-              const fixture = i.scan_config?.source === "fixture";
               return (
                 <li key={i.id} className="p-2.5">
                   <div className="flex items-center gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="truncate font-medium">{i.name}</div>
-                      <div className="truncate font-mono text-[11px] text-muted">
-                        {i.scan_config?.source === "folder" ? `local folder: ${String(i.scan_config?.folder_path ?? "")}` : fixture ? `demo fixture: ${String(i.scan_config?.fixture_dir ?? "")}` : `${i.protocol}://${i.host}:${i.port} as ${i.username}`}
-                        {!fixture && !i.verify_tls && <span className="ml-2 text-amber-400">TLS verify off</span>}
-                      </div>
+                      <div className="truncate font-mono text-[11px] text-muted">{String(i.scan_config?.folder_path ?? "")}</div>
                     </div>
                     <button aria-label={`Scan ${i.name}`} className={btn} onClick={() => dialogStore.open("scans", { instanceId: i.id })}><RefreshCw size={12} /> Scan</button>
                     <button aria-label={`Edit ${i.name}`} className={btn} onClick={() => setView({ mode: "form", instance: i })}><Pencil size={12} /> Edit</button>
@@ -56,7 +52,7 @@ export default function InstancesDialog({ startWithAdd, onClose }: { startWithAd
                   </div>
                   {confirmId === i.id && (
                     <div role="alertdialog" aria-label={`Confirm delete ${i.name}`} className="mt-2 rounded border border-red-500/40 bg-red-500/10 p-2 text-xs">
-                      <p className="mb-2 text-red-300">Delete "{i.name}"? Its inventory, dependencies and scan history are removed from this app. The Integration Server itself is not touched.</p>
+                      <p className="mb-2 text-red-300">Delete "{i.name}"? Its inventory, dependencies and scan history are removed from this app. Your folder is not touched.</p>
                       {del.error && <p role="alert" className="mb-2 text-red-400">{(del.error as Error).message}</p>}
                       <div className="flex gap-2">
                         <button className={btn} onClick={() => setConfirmId(null)}>Keep</button>

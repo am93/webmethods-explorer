@@ -29,7 +29,7 @@ test("empty state offers an Add instance call to action that opens the form", as
 test("instance picker has an Add instance entry", async () => {
   stubFetch((r) => (r.path === "/api/instances" ? [instance] : r.path.endsWith("asset-types") ? [] : { items: [], total: 0, limit: 1, offset: 0 }));
   renderBoth();
-  const select = await screen.findByLabelText("Integration Server instance");
+  const select = await screen.findByLabelText("Packages folder instance");
   fireEvent.change(select, { target: { value: "__add_instance__" } });
   expect(await screen.findByRole("form", { name: "Add instance" })).toBeInTheDocument();
 });

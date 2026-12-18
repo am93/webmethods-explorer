@@ -415,7 +415,7 @@ export default function PackageBrowser() {
   if (!list?.length) {
     return (
       <div className="flex flex-col items-start gap-3 p-4 text-sm text-muted">
-        <p>No Integration Server configured. Add an instance to begin.</p>
+        <p>No packages folder configured. Add an instance to begin.</p>
         <button
           onClick={() => dialogStore.open("instances", { add: true })}
           className="flex items-center gap-1.5 rounded border border-accent/60 bg-accent/20 px-3 py-1.5 text-xs text-ink hover:bg-accent/30"
@@ -431,7 +431,7 @@ export default function PackageBrowser() {
     <div className="flex h-full min-h-0 flex-col">
       <div className="border-b border-line p-2">
         <select
-          aria-label="Integration Server instance"
+          aria-label="Packages folder instance"
           value={instanceId ?? ""}
           onChange={(e) => {
             if (e.target.value === ADD_INSTANCE) dialogStore.open("instances", { add: true });

@@ -100,7 +100,7 @@ jobs:
 
           - Windows x64: \`WebMethodsExplorer-$TAG-windows-x64.zip\`
 
-          Upgrading: unzip over the old folder (keeps \`config/ data/ logs/ backups/\`); back up first. Migrations run on startup.
+          Upgrading: unzip over the old folder (keeps \`data/ logs/ backups/\`); back up first. Migrations run on startup.
           Verify downloads with \`SHA256SUMS.txt\`.
           NOTES
           gh release create "$TAG" assets/*.zip assets/SHA256SUMS.txt \

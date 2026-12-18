@@ -2,7 +2,9 @@ webMethods Explorer (portable)
 ==============================
 
 A local, read-only explorer for webMethods Integration Server packages,
-services and their dependencies. Everything runs on your machine; no
+services and their dependencies. It reads a COPY of the IS Packages folder
+from disk (add it as a 'Packages folder' instance); it never connects to a
+server and never changes your files. Everything runs on your machine; no
 installer, no admin rights, no cloud service.
 
 Start
@@ -19,7 +21,6 @@ access the first time; "Cancel"/"Deny" is fine, it is not needed.
 
 Folders (next to the executable)
 --------------------------------
-  config/   instances.example.yaml - template for your Integration Server settings
   data/     webmethods_explorer.db - the scan database (SQLite)
   logs/     explorer.log (rotating)
   backups/  database backups
@@ -28,7 +29,7 @@ Do not move the executable away from its _internal folder; keep them together.
 
 Settings (environment variables)
 --------------------------------
-  WM_EXPLORER_HOME          use a different folder for config/data/logs/backups
+  WM_EXPLORER_HOME          use a different folder for data/logs/backups
   WM_EXPLORER_PORT          first port to try (default 8000)
   WM_EXPLORER_HOST          bind address (default 127.0.0.1)
   WM_EXPLORER_OPEN_BROWSER  true/false (default true)
@@ -37,9 +38,9 @@ Settings (environment variables)
 Upgrading
 ---------
 1. Quit the running app.
-2. Back up the whole folder (or at least data/ and config/).
+2. Back up the whole folder (or at least data/).
 3. Unzip the new release over the old folder, or extract it elsewhere and copy
-   your config/, data/, logs/ and backups/ folders into it.
+   your data/, logs/ and backups/ folders into it.
    Replace the executable and the _internal folder; keep everything else.
 4. Start it. Database migrations run automatically on startup.
    Downgrading to an older version after a newer one has migrated the database

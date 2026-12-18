@@ -12,9 +12,9 @@ Credentials are never returned.
 - `relationship_type`: free string, default `references` (others e.g. `package_dependency`, `invokes`, `uses_document`)
 
 ## Instances (`/api/instances`)
-`InstanceOut {id,name,host,port,protocol,username,has_credentials:bool,verify_tls,ca_bundle_path,timeout_s,scan_config,created_at,updated_at}`
-- `GET /instances` -> InstanceOut[] · `POST /instances` (InstanceIn = InstanceOut minus id/has_credentials/timestamps + optional `password`) · `PUT /instances/{id}` · `DELETE /instances/{id}`
-- `POST /instances/{id}/test` -> `{ok:bool, steps:[{name,ok,detail}], server_version?:str, error_category?: "auth|permission|timeout|tls|network|http|other"}`
+`InstanceOut {id,name,scan_config,created_at,updated_at}` - a local folder instance; `scan_config = {source:"folder", folder_path, packages_include?, packages_exclude?}`
+- `GET /instances` -> InstanceOut[] · `POST /instances` (InstanceIn = `{name, scan_config}`; 422 if `folder_path` is missing, not absolute or not a directory) · `PUT /instances/{id}` · `DELETE /instances/{id}`
+- `POST /instances/{id}/test` -> `{ok:bool, steps:[{name,ok,detail}], error_category?:str}` (is the folder readable, how many packages)
 
 ## Packages / assets
 - `GET /instances/{iid}/packages` -> Page[PackageOut]; `PackageOut {id,name,version,enabled,description,asset_count,last_scanned_at,coverage:{assets_total,assets_with_dependency_errors,ratio}}`

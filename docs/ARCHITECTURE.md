@@ -39,7 +39,7 @@ All server-scoped rows carry `instance_id`.
 
 | Table | Key columns |
 |---|---|
-| `integration_server_instance` | id, name (uniq), host, port, protocol, username, credential_ref (keyring ref, never the password), verify_tls, ca_bundle_path, timeout_s, scan_config JSON |
+| `integration_server_instance` | id, name (uniq), scan_config JSON (`folder_path`, include/exclude patterns); legacy host/port/... columns hold unused placeholders |
 | `package` | id, instance_id, name, version, enabled, description, raw JSON, first_seen_at, last_scanned_at, removed_at; uniq(instance_id,name) |
 | `asset` | id, instance_id, package_id, package_name, qualified_name (`ns.folder:name`), namespace_path, asset_type, subtype, display_name, description, visibility, deprecated, version, tags JSON, source JSON, raw JSON, checksum, first_discovered_at, last_scanned_at, last_modified_at (nullable), extraction_status, extraction_error, references_error, dependents_error, removed_at; uniq(instance_id,package_name,qualified_name,asset_type) |
 | `dependency` | id, instance_id, source_asset_id, target_asset_id (NULL if unresolved), source_package, target_package, target_ref (raw text), relationship_type, discovery_method, evidence_source, confidence, resolution_status, extracted_at, evidence JSON, scan_id |
@@ -54,25 +54,12 @@ names in different packages/instances never collide. Removal = `removed_at`
 set only by a scan with `complete=true`. Each scan commits per package inside a
 transaction; a failed scan leaves the previous inventory untouched.
 
-## 3. Integration Server discovery strategy
+## 3. Discovery strategy (local folder only)
 
-Per the brief, only documented interfaces; nothing invented.
-
-1. **Connectivity/auth** – HTTP Basic against `GET /admin/package` or the
-   Swagger doc `GET /admin/swagger/integrationServer` [U: exact auth/ACL].
-2. **Packages** – `GET /admin/package?expand=true`, `GET /admin/package/{name}` [U: field names].
-3. **Asset types** – `GET /admin/assettype` [U]; feeds the asset-type registry so unknown types are stored, not dropped.
-4. **Assets per package** – primary: `pub.assets:getPackageAssets` (WmPublic) which
-   the brief says returns references/dependents plus `referencesError` /
-   `dependentsError` [U: invocation path `/invoke/pub.assets/getPackageAssets`, params, whether POST is required]. Fallback: `GET /admin/asset`, `GET /admin/node`, `POST /admin/package/{p}/asset` [U].
-5. **Change detection** – `pub.assets:getChecksums` [U]; unchanged checksum ⇒ skip re-fetch.
-6. **Adapters** – WmART `pub.art.*` list services (connections, listeners, services, notifications) [U: availability depends on installed adapters].
-7. **Cross-package** – `GET /admin/package/{p}/dependent/asset`, `pub.assets:getAssetsFromDependentPackages` [U].
-8. **Optional** – read-only filesystem enrichment, off by default.
-
-A `docs/PERMISSIONS.md` is produced in Phase 2 from what is actually observed
-(ACLs per endpoint). Services invoked over POST are listed with a read-only
-justification; an allow-list in the connector rejects anything else.
+The app never talks to an Integration Server. It reads a copy of the `Packages` folder from disk
+(see `docs/LOCAL_FOLDER.md`): `manifest.v3` per package, `ns/**/node.ndf` per asset, `flow.xml` for
+service invocations and `rec_ref` values in signatures for document references. Anything the files do not
+show (calls made inside Java/C code, adapters, dynamic invokes) is flagged on the asset, never guessed.
 
 ## 4. Dependency model
 

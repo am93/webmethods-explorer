@@ -12,5 +12,5 @@ scripts/start.sh                            # http://127.0.0.1:8000
 Data lives in `.wm-explorer/` (override with `WM_EXPLORER_HOME`).
 
 ## Status
-Phase 1 (skeleton) done. Integration Server connectivity is Phase 2 and will be
-verified against the real OpenAPI document before any endpoint is relied on.
+Local-folder scanning only: point an instance at a copy of the Integration Server `Packages` folder
+(see [docs/LOCAL_FOLDER.md](docs/LOCAL_FOLDER.md)). The app never connects to a server and never modifies the folder.
