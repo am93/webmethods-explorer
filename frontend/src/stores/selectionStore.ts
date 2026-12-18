@@ -18,6 +18,8 @@ export interface SelectionState {
   anchorAssetId: string | null;
   /** Asset shown in the details pane. */
   activeAssetId: string | null;
+  /** Package shown in the details pane when no asset is active (click on a package row). */
+  activePackage: string | null;
   /** Latest "add to graph" request; consumers compare `nonce` with the last one they handled. */
   addRequest: AddToGraphRequest | null;
   revealRequest: RevealRequest | null;
@@ -28,6 +30,7 @@ const initial: SelectionState = {
   selectedAssetIds: [],
   anchorAssetId: null,
   activeAssetId: null,
+  activePackage: null,
   addRequest: null,
   revealRequest: null,
 };
@@ -49,15 +52,16 @@ export const selectionStore = {
   },
   setInstance(instanceId: string | null) {
     if (instanceId === state.instanceId) return;
-    set({ instanceId, selectedAssetIds: [], anchorAssetId: null, activeAssetId: null, revealRequest: null });
+    set({ instanceId, selectedAssetIds: [], anchorAssetId: null, activeAssetId: null, activePackage: null, revealRequest: null });
   },
   setSelected(ids: string[], anchor: string | null = ids[ids.length - 1] ?? null) {
     set({ selectedAssetIds: ids, anchorAssetId: anchor });
   },
-  setActive: (id: string | null) => set({ activeAssetId: id }),
+  setActive: (id: string | null) => set(id ? { activeAssetId: id, activePackage: null } : { activeAssetId: null }),
+  setActivePackage: (name: string | null) => set({ activePackage: name, activeAssetId: null }),
   /** Select + show details for one asset (used for click-to-navigate). */
   focusAsset(id: string) {
-    set({ selectedAssetIds: [id], anchorAssetId: id, activeAssetId: id });
+    set({ selectedAssetIds: [id], anchorAssetId: id, activeAssetId: id, activePackage: null });
   },
   requestAddToGraph(assetIds: string[]) {
     if (assetIds.length) set({ addRequest: { nonce: ++nonce, assetIds } });

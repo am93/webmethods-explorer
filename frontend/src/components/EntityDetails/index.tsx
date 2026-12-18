@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
 import type { AssetDetail, Confidence, DependencyOut } from "../../api/inventoryTypes";
-import { useAsset, useAssetDependencies } from "../../hooks/useInventory";
+import { useAsset, useAssetDependencies, usePackages } from "../../hooks/useInventory";
+import { addPackageToGraph } from "../PackageTree/addPackage";
 import { selectionStore, useSelection } from "../../stores/selectionStore";
 import { AssetTypeIcon, ExtractionBadge } from "../PackageTree/assetIcon";
 
@@ -146,10 +147,64 @@ function Details({ asset }: { asset: AssetDetail }) {
   );
 }
 
+function PackageDetails({ name }: { name: string }) {
+  const instanceId = useSelection((st) => st.instanceId);
+  const { data, isLoading, error } = usePackages(instanceId);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  if (isLoading) return <div className="p-4 text-xs text-muted">Loading…</div>;
+  if (error) return <div className="p-3"><ErrorBanner title="Could not load packages" message={(error as Error).message} /></div>;
+  const pkg = data?.items.find((p) => p.name === name);
+  if (!pkg) return <div className="p-4 text-sm text-muted">Package {name} is not in the inventory.</div>;
+  const cov = pkg.coverage;
+  const add = async () => {
+    if (!instanceId) return;
+    setBusy(true);
+    try {
+      setMsg(await addPackageToGraph(instanceId, pkg.name));
+    } catch (e) {
+      setMsg(`Could not add: ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="space-y-3 p-3 text-sm" aria-label="Package details">
+      <div className="flex items-center gap-2">
+        <h2 className="min-w-0 truncate text-base font-semibold" title={pkg.name}>{pkg.name}</h2>
+        <span className="shrink-0 rounded border border-line px-1 text-[10px] uppercase tracking-wide text-muted">package</span>
+        {pkg.enabled === false && <span className="shrink-0 rounded border border-amber-700/60 px-1 text-[10px] uppercase text-amber-400">disabled</span>}
+      </div>
+      <dl className="grid grid-cols-[8rem_1fr] gap-x-3 gap-y-1 text-xs">
+        <Field label="Version">{pkg.version ?? "-"}</Field>
+        <Field label="Enabled">{pkg.enabled === null || pkg.enabled === undefined ? "unknown" : pkg.enabled ? "yes" : "no"}</Field>
+        <Field label="Assets">{pkg.asset_count}</Field>
+        <Field label="Last scanned">{fmt(pkg.last_scanned_at)}</Field>
+        <Field label="Dependency coverage">
+          {cov.assets_total === 0
+            ? "no assets"
+            : cov.assets_with_dependency_errors === 0
+              ? "all assets analysed"
+              : `${cov.assets_with_dependency_errors} of ${cov.assets_total} assets have incomplete dependency information`}
+        </Field>
+        {pkg.description && <Field label="Description">{pkg.description}</Field>}
+      </dl>
+      <div>
+        <button className="rounded border border-line px-2 py-1 text-xs hover:bg-line disabled:opacity-50" disabled={busy || pkg.asset_count === 0} onClick={() => void add()}>
+          Add whole package to graph
+        </button>
+        {msg && <div role="status" className="mt-2 text-xs text-muted">{msg}</div>}
+      </div>
+    </div>
+  );
+}
+
 export default function EntityDetails() {
   const id = useSelection((s) => s.activeAssetId);
+  const activePackage = useSelection((s) => s.activePackage);
   const { data, isLoading, error } = useAsset(id);
-  if (!id) return <div className="p-4 text-sm text-muted">Select an asset to see its details and direct dependencies.</div>;
+  if (!id && activePackage) return <PackageDetails name={activePackage} />;
+  if (!id) return <div className="p-4 text-sm text-muted">Select a package or an asset to see its details and direct dependencies.</div>;
   if (isLoading) return <div className="p-4 text-xs text-muted">Loading…</div>;
   if (error || !data) return <div className="p-3"><ErrorBanner title="Could not load asset" message={(error as Error | null)?.message ?? "Unknown error"} /></div>;
   return <Details key={data.id} asset={data} />;

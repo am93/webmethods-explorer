@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { vi } from "vitest";
 import { selectionStore } from "../../stores/selectionStore";
@@ -34,7 +34,7 @@ afterEach(() => vi.unstubAllGlobals());
 test("empty state", () => {
   stub(base, { items: [], truncated: false }, { items: [], truncated: false });
   mount();
-  expect(screen.getByText(/Select an asset/)).toBeInTheDocument();
+  expect(screen.getByText(/Select a package or an asset/)).toBeInTheDocument();
 });
 
 test("renders metadata and dependencies with confidence; inferred is never shown as confirmed", async () => {
@@ -82,4 +82,30 @@ test("renders an asset whose nullable fields are null (as from a real scan)", as
   selectionStore.focusAsset("a1");
   mount();
   expect(await screen.findByText("ns:thing")).toBeInTheDocument();
+});
+
+test("package details show version, counts and coverage; adding the whole package asks for its assets", async () => {
+  const pkg = {
+    id: "p1", name: "AcmePkg", version: "2.3", enabled: false, description: "Orders stuff", asset_count: 3,
+    last_scanned_at: null, coverage: { assets_total: 3, assets_with_dependency_errors: 1, ratio: 0.66 },
+  };
+  const urls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    urls.push(url);
+    if (url.includes("/assets?package=")) {
+      return new Response(JSON.stringify({ items: [{ id: "x1" }, { id: "x2" }, { id: "x3" }], total: 3, limit: 300, offset: 0 }));
+    }
+    return new Response(JSON.stringify({ items: [pkg], total: 1, limit: 500, offset: 0 }));
+  }));
+  selectionStore.setInstance("i");
+  selectionStore.setActivePackage("AcmePkg");
+  mount();
+  expect(await screen.findByRole("heading", { name: "AcmePkg" })).toBeInTheDocument();
+  expect(screen.getByText("2.3")).toBeInTheDocument();
+  expect(screen.getByText(/1 of 3 assets have incomplete dependency information/)).toBeInTheDocument();
+  expect(screen.getByText("disabled")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /Add whole package to graph/ }));
+  await screen.findByText(/added 3 assets to the graph/);
+  expect(selectionStore.getState().addRequest?.assetIds).toEqual(["x1", "x2", "x3"]);
+  expect(urls.some((u) => u.includes("package=AcmePkg") && u.includes("limit=300"))).toBe(true);
 });
