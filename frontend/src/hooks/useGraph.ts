@@ -6,7 +6,7 @@ import {
 } from "../stores/graphStore";
 import { mockGraph } from "../components/DependencyGraph/mock";
 import { withStructuralEdges } from "../components/DependencyGraph/structure";
-import { layoutGraph, type LayoutDirection } from "../components/DependencyGraph/layout";
+import { layoutGraph, type LayoutDirection, type Size } from "../components/DependencyGraph/layout";
 
 export interface UseGraphOptions {
   instanceId?: string;
@@ -22,6 +22,8 @@ export function useGraph({ instanceId, selection, mock }: UseGraphOptions) {
   const [layoutDir, setLayoutDir] = useState<LayoutDirection>("RIGHT");
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
   const [layoutTick, setLayoutTick] = useState(0);
+  // Sizes the user set (drag handles or "Resize to text"); the layout leaves room for them.
+  const sizesRef = useRef<Record<string, Size>>({});
   const [resetTick, setResetTick] = useState(0);
   // Key of the query whose response REPLACED the graph. Set only when that response is applied, so an
   // aborted replace request is retried as a replace (not downgraded to a merge by the next request).
@@ -64,7 +66,7 @@ export function useGraph({ instanceId, selection, mock }: UseGraphOptions) {
   const idSig = useMemo(() => nodes.map((n) => n.id).sort().join(",") + "#" + edges.map((e) => e.id).sort().join(","), [nodes, edges]);
   useEffect(() => {
     let alive = true;
-    layoutGraph(nodes, edges, layoutDir).then((p) => { if (alive) setPositions(p); }).catch((e: unknown) => {
+    layoutGraph(nodes, edges, layoutDir, sizesRef.current).then((p) => { if (alive) setPositions(p); }).catch((e: unknown) => {
       if (alive) setError(e instanceof Error ? e.message : String(e));
     });
     return () => { alive = false; };
@@ -125,6 +127,7 @@ export function useGraph({ instanceId, selection, mock }: UseGraphOptions) {
   }, [collapseRelated, references, state.edges]);
 
   return {
+    sizesRef,
     references, expandRelated, collapseRelated, toggleRelated,
     state, nodes, edges, positions, loading, error, ready, layoutDir,
     truncated: state.truncated,

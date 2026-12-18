@@ -1,11 +1,12 @@
 import { createContext, memo, useContext } from "react";
-import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
+import { Handle, NodeResizer, Position, type Node, type NodeProps } from "@xyflow/react";
 import {
   AlertTriangle, Bell, Box, Braces, Coffee, FileJson, FileText, GitBranch, HelpCircle, Package,
   Plug, Waypoints, Zap, ChevronDown, ChevronRight, type LucideIcon,
 } from "lucide-react";
 import type { GraphNode } from "../../api/graphTypes";
 import { ASSET_TYPE_LABEL, packageStyle } from "./graphStyle";
+import { MIN_W } from "./textFit";
 
 export type Emphasis = "none" | "selected" | "upstream" | "downstream" | "dim";
 export type GraphNodeData = { node: GraphNode; emphasis: Emphasis; dir: "RIGHT" | "DOWN"; reference?: boolean } & Record<string, unknown>;
@@ -26,6 +27,10 @@ const RING: Record<Emphasis, string> = {
   none: "border-line", selected: "border-accent ring-1 ring-accent",
   upstream: "border-amber-400/70", downstream: "border-emerald-400/70", dim: "border-line opacity-30",
 };
+
+function Resizer({ selected }: { selected?: boolean }) {
+  return <NodeResizer isVisible={!!selected} minWidth={MIN_W} minHeight={36} lineClassName="!border-accent/60" handleClassName="!h-2 !w-2 !rounded-sm !border-accent !bg-surface" />;
+}
 
 function Handles({ dir }: { dir: "RIGHT" | "DOWN" }) {
   const [t, s] = dir === "RIGHT" ? [Position.Left, Position.Right] : [Position.Top, Position.Bottom];
@@ -51,14 +56,15 @@ export function CoverageBar({ value }: { value: number }) {
   );
 }
 
-export const PackageNode = memo(function PackageNode({ data }: NodeProps<FlowNode>) {
+export const PackageNode = memo(function PackageNode({ data, selected }: NodeProps<FlowNode>) {
   const { node, emphasis, dir, reference } = data;
   const { togglePackage } = useContext(GraphActionsContext);
   const name = node.package;
   const open = !!(node.expanded || node.related_open);
   return (
-    <div data-testid="node-package" style={packageStyle(name)} className={`w-[190px] rounded-md border bg-panel px-2.5 py-2 text-xs ${RING[emphasis]}`}>
+    <div data-testid="node-package" style={packageStyle(name)} className={`h-full w-full rounded-md border bg-panel px-2.5 py-2 text-xs ${RING[emphasis]}`}>
       <Handles dir={dir} />
+      <Resizer selected={selected} />
       <div className="flex items-center gap-1.5">
         <Package size={14} className="shrink-0 text-accent" />
         <span className="truncate font-medium" title={name}>{node.label}</span>
@@ -86,7 +92,7 @@ export function relatedTitle(node: GraphNode): string | undefined {
   return `${node.package}: ${node.label}\n${lines.join("\n")}`;
 }
 
-export const AssetNode = memo(function AssetNode({ data }: NodeProps<FlowNode>) {
+export const AssetNode = memo(function AssetNode({ data, selected }: NodeProps<FlowNode>) {
   const { node, emphasis, dir } = data;
   const Icon = assetIcon(node.asset_type);
   const err = node.extraction_status === "error" || node.extraction_status === "partial";
@@ -94,8 +100,9 @@ export const AssetNode = memo(function AssetNode({ data }: NodeProps<FlowNode>) 
     <div data-testid="node-asset" data-asset-type={node.asset_type ?? "other"}
       title={relatedTitle(node)}
       style={packageStyle(node.package)}
-      className={`w-[190px] rounded-md border bg-surface px-2.5 py-1.5 text-xs ${RING[emphasis]}`}>
+      className={`h-full w-full rounded-md border bg-surface px-2.5 py-1.5 text-xs ${RING[emphasis]}`}>
       <Handles dir={dir} />
+      <Resizer selected={selected} />
       <div className="flex items-center gap-1.5">
         <Icon size={13} className="shrink-0 text-muted" aria-hidden />
         <span className="truncate" title={`${node.package}.${node.label}`}>{node.label}</span>
@@ -112,12 +119,13 @@ export const AssetNode = memo(function AssetNode({ data }: NodeProps<FlowNode>) 
   );
 });
 
-export const UnresolvedNode = memo(function UnresolvedNode({ data }: NodeProps<FlowNode>) {
+export const UnresolvedNode = memo(function UnresolvedNode({ data, selected }: NodeProps<FlowNode>) {
   const { node, emphasis, dir } = data;
   return (
     <div data-testid="node-unresolved"
-      className={`w-[190px] rounded-md border border-dashed bg-surface px-2.5 py-1.5 text-xs ${emphasis === "none" ? "border-red-400/70" : RING[emphasis]}`}>
+      className={`h-full w-full rounded-md border border-dashed bg-surface px-2.5 py-1.5 text-xs ${emphasis === "none" ? "border-red-400/70" : RING[emphasis]}`}>
       <Handles dir={dir} />
+      <Resizer selected={selected} />
       <div className="flex items-center gap-1.5 text-red-300">
         <HelpCircle size={13} className="shrink-0" aria-hidden />
         <span className="truncate" title={node.label}>{node.label}</span>

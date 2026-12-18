@@ -8,11 +8,13 @@ export const PKG_H = 64;
 
 const elk = new ELK();
 
-export const nodeSize = (n: GraphNode) => ({ width: NODE_W, height: n.kind === "package" ? PKG_H : NODE_H });
+export type Size = { width: number; height: number };
+export const defaultSize = (n: GraphNode): Size => ({ width: NODE_W, height: n.kind === "package" ? PKG_H : NODE_H });
+export const nodeSize = (n: GraphNode, sizes: Record<string, Size> = {}): Size => sizes[n.id] ?? defaultSize(n);
 
 /** Async layered layout. Cycles are handled by ELK's cycle breaking; unknown edge endpoints are skipped. */
 export async function layoutGraph(
-  nodes: GraphNode[], edges: GraphEdge[], direction: LayoutDirection,
+  nodes: GraphNode[], edges: GraphEdge[], direction: LayoutDirection, sizes: Record<string, Size> = {},
 ): Promise<Record<string, { x: number; y: number }>> {
   if (nodes.length === 0) return {};
   const ids = new Set(nodes.map((n) => n.id));
@@ -30,7 +32,7 @@ export async function layoutGraph(
       "elk.separateConnectedComponents": "true",
       "elk.spacing.componentComponent": "70",
     },
-    children: nodes.map((n) => ({ id: n.id, ...nodeSize(n) })),
+    children: nodes.map((n) => ({ id: n.id, ...nodeSize(n, sizes) })),
     edges: edges
       .filter((e) => ids.has(e.source) && ids.has(e.target) && e.source !== e.target)
       .map((e) => ({ id: e.id, sources: [e.source], targets: [e.target] })),

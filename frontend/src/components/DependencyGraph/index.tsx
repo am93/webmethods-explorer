@@ -10,6 +10,8 @@ import type { GraphNode } from "../../api/graphTypes";
 import { GraphActionsContext, nodeTypes, type Emphasis, type FlowNode } from "./GraphNodes";
 import { EVIDENCE_META, edgeStyle, evidenceOf } from "./graphStyle";
 import Legend from "./Legend";
+import { defaultSize } from "./layout";
+import { fitWidth } from "./textFit";
 import Toolbar from "./Toolbar";
 
 export interface DependencyGraphProps {
@@ -41,6 +43,11 @@ function Inner({ selection, onSelectNode, instanceId, mock }: DependencyGraphPro
     return "dim";
   }, [selectedIds, hl]);
 
+  const sizeOf = useCallback((n: GraphNode, prev?: FlowNode) => {
+    const s = g.sizesRef.current[n.id] ?? (prev?.width && prev?.height ? { width: prev.width, height: prev.height } : defaultSize(n));
+    return { width: s.width, height: s.height };
+  }, [g.sizesRef]);
+
   // Sync server graph + layout into React Flow nodes, preserving measurement and manual drags.
   useEffect(() => {
     const dir = g.layoutDir;
@@ -51,11 +58,12 @@ function Inner({ selection, onSelectNode, instanceId, mock }: DependencyGraphPro
         id: n.id,
         type: n.kind,
         position: manual.current[n.id] ?? g.positions[n.id] ?? old.get(n.id)?.position ?? { x: 0, y: 0 },
+        ...sizeOf(n, old.get(n.id)),
         selected: selectedIds.includes(n.id),
         data: { node: n, emphasis: emphasisOf(n.id), dir, reference: n.kind === "package" && g.references.includes(pkgName(n)) },
       }));
     });
-  }, [g.nodes, g.positions, g.layoutDir, g.references, selectedIds, emphasisOf, setFlowNodes]);
+  }, [g.nodes, g.positions, g.layoutDir, g.references, selectedIds, emphasisOf, setFlowNodes, sizeOf]);
 
   // Fresh layout (reset / direction change) discards manual positions.
   useEffect(() => { manual.current = {}; }, [g.layoutDir, g.state.filters, g.state.direction]);
@@ -70,9 +78,10 @@ function Inner({ selection, onSelectNode, instanceId, mock }: DependencyGraphPro
   const onNodesChange: OnNodesChange<FlowNode> = useCallback((changes) => {
     for (const c of changes) {
       if (c.type === "position" && c.position) manual.current[c.id] = c.position;
+      if (c.type === "dimensions" && c.setAttributes && c.dimensions) g.sizesRef.current[c.id] = { width: c.dimensions.width, height: c.dimensions.height };
     }
     applyChanges(changes);
-  }, [applyChanges]);
+  }, [applyChanges, g.sizesRef]);
 
   const edges: Edge[] = useMemo(() => g.edges.map((e) => {
     const touched = selectedIds.length > 0 && (
@@ -139,6 +148,15 @@ function Inner({ selection, onSelectNode, instanceId, mock }: DependencyGraphPro
           packages={knownPackages}
           onFit={() => rf.fitView({ duration: 200, padding: 0.15 })}
           onRelayout={() => { manual.current = {}; g.relayout(); }}
+          onFitText={() => {
+            for (const n of g.nodes) {
+              const prev = g.sizesRef.current[n.id] ?? defaultSize(n);
+              g.sizesRef.current[n.id] = { width: fitWidth(n, { reference: n.kind === "package" && g.references.includes(pkgName(n)) }), height: prev.height };
+            }
+            manual.current = {};
+            setFlowNodes((prev) => prev.map((fn) => ({ ...fn, ...sizeOf(fn.data.node, fn) })));
+            g.relayout();
+          }}
           onReset={() => { manual.current = {}; setSelectedIds([]); setSelectedEdge(null); g.reset(); }}
           onLayoutDir={g.setLayoutDir} onDirection={g.setDirection} onDepth={g.setDepth}
           onExpandAll={g.expandAll} onFilters={g.setFilters}
