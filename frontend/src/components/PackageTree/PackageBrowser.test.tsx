@@ -35,6 +35,7 @@ test("keyboard navigation expands and moves, multi-select and details", async ()
   const tree = await screen.findByRole("tree");
   await screen.findByRole("treeitem", { name: /OrderPkg/ });
   fireEvent.focus(tree);
+  fireEvent.keyDown(tree, { key: "End" }); // packages are sorted by name: OrderPkg is last
   fireEvent.keyDown(tree, { key: "ArrowRight" }); // expand OrderPkg
   await screen.findByText("rootService");
   fireEvent.keyDown(tree, { key: "ArrowDown" }); // orders folder
@@ -104,8 +105,25 @@ test("keyboard Enter on a package row shows its details and expands it", async (
   const tree = await screen.findByRole("tree");
   await screen.findByRole("treeitem", { name: /OrderPkg/ });
   fireEvent.focus(tree);
-  fireEvent.keyDown(tree, { key: "ArrowDown" }); // CommonPkg
-  fireEvent.keyDown(tree, { key: "Enter" });
+  fireEvent.keyDown(tree, { key: "Enter" }); // first row by name: CommonPkg
   expect(selectionStore.getState().activePackage).toBe("CommonPkg");
   await screen.findByText("common");
+});
+
+test("package list can be filtered by name and status, and sorted", async () => {
+  renderBrowser();
+  await screen.findByRole("treeitem", { name: /OrderPkg/ });
+  const order = () => screen.getAllByRole("treeitem").map((e) => e.textContent ?? "").map((t) => /^(\w+Pkg)/.exec(t)?.[1]);
+  expect(order()).toEqual(["CommonPkg", "DbAdapterPkg", "NeverScannedPkg", "OrderPkg"]); // name, ascending
+  fireEvent.change(screen.getByLabelText("Sort packages by"), { target: { value: "assets" } });
+  fireEvent.click(screen.getByRole("button", { name: /Ascending/ })); // -> descending
+  expect(order()[0]).toBe("OrderPkg"); // most assets first
+  fireEvent.change(screen.getByLabelText("Filter packages"), { target: { value: "adapter" } });
+  expect(order()).toEqual(["DbAdapterPkg"]);
+  expect(screen.getByText("1 of 4 packages")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Filter packages"), { target: { value: "zzz" } });
+  expect(screen.getByText(/No packages match the filter/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+  fireEvent.change(screen.getByLabelText("Filter packages by status"), { target: { value: "disabled" } });
+  expect(order()).toEqual(["NeverScannedPkg"]);
 });
