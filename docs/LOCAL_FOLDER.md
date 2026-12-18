@@ -16,7 +16,8 @@ Scan *only* / *Skip* package patterns (e.g. `Wm*`) work here too.
 | `<pkg>/ns/a/b/name/node.ndf` | one dir per **asset** | type (`svc_type` e.g. `flow`, else `node_type` e.g. `record`), subtype, `is_public` |
 | `<dir>/node.idf` | **folder** node (`node_type=interface`) | ignored (folders come from the names) |
 | `<asset dir>/flow.xml` | flow service body | `INVOKE`/`MAPINVOKE` `SERVICE="ns:name"` -> **invokes** |
-| any `rec_ref` value in `node.ndf`/`flow.xml` | document-type reference | **uses_document** |
+| `<value name="rec_ref">ns:doc</value>` in `node.ndf` (every `recref` field of `sig_in`/`sig_out`) | document-type reference (**verified** on a real file) | **uses_document** |
+| `rec_ref` in `flow.xml` pipeline maps; `serviceToInvoke` of `circuitbreakersettings` | same / fallback service (formats unverified) | uses_document / invokes |
 | `*.bak`, other files | | ignored |
 Qualified name: `ns/acm/api/pub/apiTemplate` -> `acm.api.pub:apiTemplate`.
 
@@ -26,10 +27,9 @@ Qualified name: `ns/acm/api/pub/apiTemplate` -> `acm.api.pub:apiTemplate`.
 * Calls made from inside **Java/C/adapter code** cannot be seen; such assets carry a `references_error`
   ("calls ... not analysed") so an empty list is never read as "no dependencies".
 * Dependents (who uses X) are derived from the other assets' references.
-* `rec_ref` as the name of a document reference is **unverified** against a real file (no sample contained one).
-  Use *Edit instance -> Save diagnostics*: for a folder it returns a structure-only survey (counts of file kinds,
-  `svc_type`/`node_type` values, flow element + attribute names, number of `rec_ref` values; no names/contents) that
-  shows which element/value names really occur, so the parser can be corrected without sharing any asset names.
+* Use *Edit instance -> Save diagnostics*: for a folder it returns a structure-only survey (counts of file kinds,
+  `svc_type`/`node_type` values, flow element + attribute names, number of `rec_ref` values; no names/contents), so
+  the parser can be checked and corrected on the whole folder without sharing any asset names.
 * Triggers, adapter connections/services, REST resources etc. are listed as assets with their raw `node_type`;
   their internal references (e.g. a trigger's subscribed documents and services) are not extracted yet.
 * `.xml` with DOCTYPE/ENTITY declarations is refused; files over 50 MB are skipped (reported as extraction errors).

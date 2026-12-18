@@ -216,3 +216,79 @@ def test_folder_instance_api_validation_test_and_survey(client, packages):
                       "scan_config": {"source": "folder", "folder_path": str(packages / "missing")}}).json()
     t2 = client.post(f"/api/instances/{bad['id']}/test").json()
     assert t2["ok"] is False and "does not exist" in t2["steps"][0]["detail"]
+
+
+REAL_SHAPE_NDF = """
+<Values version="2.0">
+  <value name="svc_type">flow</value>
+  <value name="svc_subtype">default</value>
+  <value name="svc_sigtype">java 3.5</value>
+  <record name="svc_sig" javaclass="com.wm.util.Values">
+    <record name="sig_in" javaclass="com.wm.util.Values">
+      <value name="node_type">record</value>
+      <value name="is_public">false</value>
+      <array name="rec_fields" type="record" depth="1">
+        <record javaclass="com.wm.util.Values">
+          <value name="node_type">record</value>
+          <record name="node_hints" javaclass="com.wm.util.Values">
+            <value name="field_largerEditor">false</value>
+          </record>
+          <value name="field_name">requestHeader</value>
+          <value name="field_type">recref</value>
+          <value name="is_global">false</value>
+          <value name="rec_closed">true</value>
+          <value name="modifiable">true</value>
+          <value name="rec_ref">acme.api.common.v001.doc:headerRequest</value>
+        </record>
+      </array>
+      <value name="modifiable">true</value>
+    </record>
+    <record name="sig_out" javaclass="com.wm.util.Values">
+      <array name="rec_fields" type="record" depth="1">
+        <record javaclass="com.wm.util.Values">
+          <value name="field_name">responseHeader</value>
+          <value name="field_type">recref</value>
+          <value name="rec_ref">acme.api.common.v001.doc:headerResponse</value>
+        </record>
+        <record javaclass="com.wm.util.Values">
+          <value name="field_name">again</value>
+          <value name="field_type">recref</value>
+          <value name="rec_ref">acme.api.common.v001.doc:headerRequest</value>
+        </record>
+      </array>
+    </record>
+  </record>
+  <value name="node_comment">Documentation:
+&lt;link&gt;
+
+History:
+yyyy-mm-dd: User: x: Updated to spec v 1.0
+</value>
+  <value name="stateless">yes</value>
+  <record name="circuitbreakersettings" javaclass="com.wm.util.Values">
+    <value name="enabled">false</value>
+    <value name="serviceToInvoke">acme.fallback:handle</value>
+  </record>
+  <array name="allowedHTTPMethods" type="value" depth="1"><value>GET</value><value>POST</value></array>
+  <null name="originURI"/>
+  <value name="is_public">false</value>
+</Values>"""
+
+
+async def test_real_node_ndf_shape_signature_document_refs(tmp_path):
+    pkg = tmp_path / "P"
+    w(pkg / "manifest.v3", manifest())
+    w(pkg / "ns/acme/api/svc/node.ndf", REAL_SHAPE_NDF)
+    w(pkg / "ns/acme/api/svc/flow.xml", flow_xml())
+    src = FolderInventorySource(pkg)
+    await src.list_packages()
+    (a,) = await src.list_package_assets("P")
+    assert a.qualified_name == "acme.api:svc" and a.asset_type == "flow" and a.visibility == "private"
+    # sig_in + sig_out refs, de-duplicated; nested is_public of sig_in/sig_out is not the asset's
+    assert sorted((e.qualified_name, e.relationship_type) for e in a.references) == [
+        ("acme.api.common.v001.doc:headerRequest", "uses_document"),
+        ("acme.api.common.v001.doc:headerResponse", "uses_document"),
+        ("acme.fallback:handle", "invokes"),
+    ]
+    assert a.description and a.description.startswith("Documentation:") and "<link>" in a.description
+    assert a.references_error is None and a.extraction_status == "ok"

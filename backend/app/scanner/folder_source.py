@@ -18,8 +18,9 @@ the user); anything not seen in those samples is marked ``UNVERIFIED`` and is su
 * ``*.bak`` and any other file are ignored.
 
 Dependencies found are STATIC (read from files): ``invokes`` (flow steps) and ``uses_document``
-(``rec_ref`` values: document-type references in signatures and pipeline maps - the ``rec_ref`` name
-itself is UNVERIFIED against a real file; the survey in ``survey()`` counts them so it can be checked).
+(``rec_ref`` values - VERIFIED on a real ``node.ndf``: every ``recref`` field of ``svc_sig/sig_in`` and
+``sig_out`` carries ``<value name="rec_ref">ns:docType</value>``; also looked for in ``flow.xml``
+pipeline maps, where it is UNVERIFIED) and ``invokes`` from a circuit breaker's ``serviceToInvoke`` (UNVERIFIED format).
 Calls made from inside Java/C/adapter code are NOT visible: such assets carry a
 ``references_error`` saying so.
 """
@@ -226,6 +227,11 @@ class FolderInventorySource:
 
         for rec in _iter_values(node, "rec_ref"):
             add(rec, "uses_document")
+        # circuit breaker fallback service (null in the sample seen; the format when set is UNVERIFIED,
+        # so it is only taken when it looks like a qualified service name)
+        for svc in _iter_values(node, "serviceToInvoke"):
+            if _is_qualified(svc):
+                add(svc, "invokes")
 
         if has_flow:
             digests["flow_xml_sha256"] = _file_digest(d / FLOW_FILE)
