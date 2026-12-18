@@ -111,16 +111,40 @@ test("cancel gives immediate feedback and shows live status details", async () =
   expect(await screen.findByRole("status")).toHaveTextContent(/Cancel requested/);
 });
 
-test("Re-scan code only starts a scan of kind code, whatever scan type is selected", async () => {
-  const calls = stubFetch((r) => {
+function codeStub() {
+  return stubFetch((r) => {
     if (r.path === "/api/instances") return [instance];
     if (r.method === "POST" && r.path === "/api/scans") return { ...base, kind: "code" };
     if (r.path.startsWith("/api/scans?")) return { items: [], total: 0, limit: 25, offset: 0 };
+    if (r.path.includes("/packages")) return { items: [{ id: "1", name: "PkgA" }, { id: "2", name: "PkgB" }], total: 2, limit: 500, offset: 0 };
     return {};
   });
-  renderWithClient(<ScansPanel initialInstanceId="i1" onClose={() => {}} />);
+}
+const posted = (calls: { method: string; body?: unknown }[]) => calls.find((c) => c.method === "POST")?.body;
+
+test("Re-scan code only follows the scan type: Full = all, Incremental = changed packages, Package = one package", async () => {
+  let calls = codeStub();
+  const { unmount } = renderWithClient(<ScansPanel initialInstanceId="i1" onClose={() => {}} />);
   await screen.findByRole("option", { name: "DEV" });
   fireEvent.click(screen.getByLabelText("Full"));
   fireEvent.click(screen.getByRole("button", { name: /Re-scan code only/ }));
-  await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ instance_id: "i1", kind: "code" }));
+  await waitFor(() => expect(posted(calls)).toEqual({ instance_id: "i1", kind: "code" }));
+  unmount();
+
+  calls = codeStub();
+  renderWithClient(<ScansPanel initialInstanceId="i1" onClose={() => {}} />);
+  await screen.findByRole("option", { name: "DEV" });
+  fireEvent.click(screen.getByRole("button", { name: /Re-scan code only/ })); // default type: incremental
+  await waitFor(() => expect(posted(calls)).toEqual({ instance_id: "i1", kind: "code_incremental" }));
+});
+
+test("Re-scan code only with the Package type scans just the chosen package", async () => {
+  const calls = codeStub();
+  renderWithClient(<ScansPanel initialInstanceId="i1" onClose={() => {}} />);
+  await screen.findByRole("option", { name: "DEV" });
+  fireEvent.click(screen.getByLabelText("Package"));
+  await screen.findByRole("option", { name: "PkgB" });
+  fireEvent.change(screen.getByLabelText("Package", { selector: "select" }), { target: { value: "PkgB" } });
+  fireEvent.click(screen.getByRole("button", { name: /Re-scan code only/ }));
+  await waitFor(() => expect(posted(calls)).toEqual({ instance_id: "i1", kind: "code", package: "PkgB" }));
 });

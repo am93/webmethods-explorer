@@ -432,3 +432,54 @@ def test_adapter_service_with_extraction_error_is_still_searched(tmp_path):
     a = CodeAsset("a:svc", "adapterservice", "a", "svc", False)
     refs, _ = analyse_package(pkg, [a], {"acm.config.jdbc:Orbit2SQL", "a:svc"})
     assert [(r.target_qualified_name, r.relationship_type) for r in refs] == [("acm.config.jdbc:Orbit2SQL", "uses_connection")]
+
+
+def test_code_scan_single_package_and_incremental(tmp_path):
+    import asyncio
+
+    from sqlalchemy import select
+    from test_folder_source import flow_node, flow_xml, manifest, w
+
+    from app.database.models import Dependency, Scan
+
+    root = tmp_path / "P"
+    for p in ("A", "B"):
+        w(root / p / "manifest.v3", manifest())
+        w(root / p / "ns" / p.lower() / "Svc" / "run" / "node.ndf", flow_node())
+        w(root / p / "ns" / p.lower() / "Svc" / "run" / "flow.xml", flow_xml())
+    for p, other in (("A", "b.Svc:run"), ("B", "a.Svc:run")):
+        j = root / p / "code" / "source" / p.lower() / "Svc.java"
+        w(j, f'class Svc {{ void f() {{ call("{other}"); }} }}')
+
+    async def go():
+        engine, sf, iid, mgr = setup_db(tmp_path, root, analyze_code=False)
+
+        async def run(kind, pkg=None):
+            sid = await mgr.start(iid, kind, pkg)
+            await mgr.wait(sid)
+            with sf() as s:
+                sc = s.get(Scan, sid)
+                return sc.status, sc.target_package, sc.progress.get("packages_total")
+
+        def code_edges():
+            with sf() as s:
+                return sorted((d.source_package, d.target_package) for d in s.scalars(
+                    select(Dependency).where(Dependency.evidence_source == "local_folder:code_text")))
+
+        await run("full")
+        assert code_edges() == []
+        st, target, total = await run("code", "A")  # one package only
+        assert (st, target, total) == ("succeeded", "A", 1)
+        assert code_edges() == [("A", "B")]
+        await run("code_incremental")  # B was never searched; A is unchanged
+        assert code_edges() == [("A", "B"), ("B", "A")]
+        # unchanged since: an incremental code scan searches nothing new, and keeps every edge
+        await run("code_incremental")
+        assert code_edges() == [("A", "B"), ("B", "A")]
+        # a changed Java file is picked up again
+        w(root / "A" / "code" / "source" / "a" / "Svc.java", "class Svc {}")
+        await run("code_incremental")
+        assert code_edges() == [("B", "A")]
+        engine.dispose()
+
+    asyncio.run(go())

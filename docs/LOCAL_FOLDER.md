@@ -52,3 +52,10 @@ recorded as `uses_connection`, other names as `references`. The evidence shows `
 text runs out of whatever the bytes are, so it works for plain text and for binary serialisations that store
 strings as text, but names stored in another encoding are not found. Check a connection's dependencies after a
 "Re-scan code only" and tell us if one is missing.
+
+### Code-only scans: scope
+
+"Re-scan code only" follows the scan type in the Scans dialog: **Full** searches every package, **Package** only the
+chosen one (the package selected in the tree is preselected), **Incremental** only packages whose Java files or
+searched `node.ndf` files (path, size, modification time) changed since their last code scan, or when the set of
+known asset names changed (a new asset can be referenced by old code). The fingerprint is kept in the package row.

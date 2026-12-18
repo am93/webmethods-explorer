@@ -24,7 +24,7 @@ router = APIRouter(prefix="/api/scans", tags=["scans"])
 
 class ScanIn(BaseModel):
     instance_id: str
-    kind: Literal["full", "incremental", "package", "code"] = "incremental"
+    kind: Literal["full", "incremental", "package", "code", "code_incremental"] = "incremental"
     package: str | None = None
 
 

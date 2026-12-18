@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import hashlib
 import inspect
 import logging
 import threading
@@ -66,7 +67,8 @@ T = TypeVar("T")
 
 # dependency discovery methods produced by an inventory source (replaced on rescan)
 _SOURCE_METHODS = ("server_reported", "static")
-KINDS = ("full", "incremental", "package", "code")
+KINDS = ("full", "incremental", "package", "code", "code_incremental")
+CODE_KINDS = ("code", "code_incremental")  # text search only; optionally one package (target_package)
 ACTIVE_STATUSES = ("queued", "running")
 SourceFactory = Callable[[IntegrationServerInstance], "InventorySource | Awaitable[InventorySource]"]
 
@@ -409,7 +411,8 @@ def _reresolve_unresolved(s: Session, instance_id: str, scan_id: str) -> None:
 
 
 def _code_analysis(
-    sf, instance_id: str, scan_id: str, source, package_names: list[str], run: _Run | None = None
+    sf, instance_id: str, scan_id: str, source, package_names: list[str], run: _Run | None = None,
+    incremental: bool = False,
 ) -> tuple[int, list[str]]:
     """Optional text search of Java sources and non-flow node files for names of known assets.
 
@@ -417,15 +420,19 @@ def _code_analysis(
     other requests are never blocked; the results are written in one short transaction at the end.
     """
     from app.scanner.asset_types import REGISTRY as REG
-    from app.scanner.code_analysis import EVIDENCE_SOURCE, CodeAsset, analyse_package
+    from app.scanner.code_analysis import EVIDENCE_SOURCE, CodeAsset, analyse_package, package_fingerprint
 
     structural = {REG.normalize("flow"), REG.normalize("record")}
     refs: list[RawRef] = []
     warnings: list[str] = []
     package_assets: dict[str, list[CodeAsset]] = {}
+    previous: dict[str, dict] = {}
     with sf() as s:  # short read-only session
         known = set(s.scalars(select(Asset.qualified_name).where(
             Asset.instance_id == instance_id, Asset.removed_at.is_(None))))
+        for pname, praw in s.execute(select(Package.name, Package.raw).where(
+                Package.instance_id == instance_id, Package.name.in_(package_names))):
+            previous[pname] = dict((praw or {}).get("code_scan") or {})
         for pkg in package_names:
             rows = s.execute(select(Asset.qualified_name, Asset.asset_type, Asset.namespace_path, Asset.name,
                                     Asset.extraction_status)
@@ -433,6 +440,9 @@ def _code_analysis(
                                     Asset.removed_at.is_(None))).all()
             package_assets[pkg] = [CodeAsset(qn, typ, nsp or "", name, typ in structural)
                                    for qn, typ, nsp, name, st in rows]
+    known_fp = hashlib.sha256("\n".join(sorted(known)).encode()).hexdigest()
+    fingerprints: dict[str, dict] = {}
+    analysed: list[str] = []
     if run is not None:
         run.packages_total, run.packages_done = len(package_names), 0
     for n, pkg in enumerate(package_names, 1):
@@ -443,6 +453,14 @@ def _code_analysis(
             run.activity, run.activity_since = f"searching code in {pkg}", time.monotonic()
         pkg_dir = source.package_dir(pkg)
         if pkg_dir is not None:
+            fp = {"files": package_fingerprint(pkg_dir, package_assets.get(pkg, [])), "known": known_fp}
+            if incremental and previous.get(pkg, {}).get("files") == fp["files"] \
+                    and previous[pkg].get("known") == known_fp:
+                if run is not None:
+                    run.packages_done = n
+                continue  # nothing this search reads has changed since its last code scan
+            fingerprints[pkg] = fp
+            analysed.append(pkg)
             found, warns = analyse_package(pkg_dir, package_assets.get(pkg, []), known)
             warnings.extend(warns)
             for r in found:
@@ -459,7 +477,11 @@ def _code_analysis(
     with sf() as s, s.begin():  # short write transaction
         s.execute(delete(Dependency).where(
             Dependency.instance_id == instance_id, Dependency.evidence_source == EVIDENCE_SOURCE,
-            Dependency.source_package.in_(package_names)))
+            Dependency.source_package.in_(analysed)))
+        for pname, fp in fingerprints.items():  # remember what was searched, for incremental code scans
+            pk = s.scalar(select(Package).where(Package.instance_id == instance_id, Package.name == pname))
+            if pk is not None:
+                pk.raw = {**(pk.raw or {}), "code_scan": {**fp, "at": utcnow().isoformat()}}
         result = resolve_references(s, instance_id, refs)
         inserted = store_dependencies(s, instance_id, [d for d in result.dependencies if d.target_asset_id],
                                       scan_id=scan_id)
@@ -635,17 +657,19 @@ class ScanManager:
             raise ValueError(f"kind must be one of {KINDS}")
         if kind == "package" and not package:
             raise ValueError("kind=package requires a package name")
+        if kind not in ("package", *CODE_KINDS):
+            package = None
         if instance_id in self._runs:
             raise ScanConflictError(instance_id)
         self._runs[instance_id] = None  # reserve the slot before awaiting
         try:
             scan_id, instance = await asyncio.to_thread(
-                _create_scan, self.sf, instance_id, kind, package if kind == "package" else None
+                _create_scan, self.sf, instance_id, kind, package
             )
         except BaseException:
             self._runs.pop(instance_id, None)
             raise
-        run = _Run(scan_id, instance, kind, package if kind == "package" else None)
+        run = _Run(scan_id, instance, kind, package)
         run.loop = asyncio.get_running_loop()
         self._runs[instance_id] = run
         self._by_scan[scan_id] = run
@@ -824,7 +848,7 @@ class ScanManager:
                 except Exception as exc:  # noqa: BLE001 - informational only
                     log.warning("asset type listing failed: %s", exc)
                 packages = _filter_packages(packages, cfg)
-                if run.kind == "package":
+                if run.kind == "package" or (run.kind in CODE_KINDS and run.package):
                     packages = [p for p in packages if p.name == run.package]
                     if not packages:
                         raise SourceError(f"package {run.package!r} not reported by the server", retryable=False)
@@ -832,7 +856,7 @@ class ScanManager:
                 run.phase = "scanning"
                 run.activity = None
                 await self._persist_state(run)
-                if run.kind == "code":
+                if run.kind in CODE_KINDS:
                     # only the optional text search over what is already in the inventory
                     if not hasattr(source, "analyze_code"):
                         raise SourceError("code analysis needs a local-folder instance", retryable=False)
@@ -878,12 +902,13 @@ class ScanManager:
                                [ErrorRec("api", f"dependency refresh failed: {exc}", phase="dependencies")])  # fmt: skip
                 await self._db(_invalidate_checksums, self.sf, run.changed_ids)
 
-        if not run.cancel.is_set() and getattr(source, "analyze_code", False) and (run.successes or run.kind == "code"):
+        if not run.cancel.is_set() and getattr(source, "analyze_code", False) and (run.successes or run.kind in CODE_KINDS):
             run.phase = "code analysis"
             await self._persist_activity(run)
             try:
                 found, warns = await self._db(
-                    _code_analysis, self.sf, iid, run.scan_id, source, sorted(names), run
+                    _code_analysis, self.sf, iid, run.scan_id, source, sorted(names), run,
+                    run.kind == "code_incremental",
                 )
                 run.counters.dependencies_discovered += found
                 if warns:
@@ -891,14 +916,14 @@ class ScanManager:
                                    [ErrorRec("extraction", w, phase="code analysis") for w in warns])  # fmt: skip
             except Exception as exc:  # noqa: BLE001 - optional step: never fail the scan for it
                 log.exception("code analysis failed")
-                dep_ok = dep_ok and run.kind != "code"  # the only purpose of a code scan: fail if it failed
+                dep_ok = dep_ok and run.kind not in CODE_KINDS  # the only purpose of a code scan: fail if it failed
                 run.counters.api_errors += 1
                 await self._db(_add_errors, self.sf, run.scan_id, iid,
                                [ErrorRec("extraction", f"code analysis failed: {exc}", phase="code analysis")])  # fmt: skip
 
         if run.cancel.is_set():
             return "cancelled"
-        if run.kind == "code" and not dep_ok:
+        if run.kind in CODE_KINDS and not dep_ok:
             return "failed"
         if run.failures and not run.successes:
             return "failed"

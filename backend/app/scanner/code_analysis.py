@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import os
 import re
 import zlib
@@ -215,6 +216,30 @@ def java_class_key(rel_parts: tuple[str, ...]) -> str:
     if parts:
         parts[-1] = os.path.splitext(parts[-1])[0]
     return ".".join(parts)
+
+
+def package_fingerprint(pkg_dir: Path, assets: Iterable[CodeAsset]) -> str:
+    """Hash of path, size and modification time of every file the search would read (no file is opened)."""
+    h = hashlib.sha256()
+
+    def add(path: Path) -> None:
+        try:
+            st = path.stat()
+            h.update(f"{path.relative_to(pkg_dir).as_posix()}|{st.st_size}|{st.st_mtime_ns}\n".encode())
+        except OSError:
+            h.update(f"{path}|missing\n".encode())
+
+    for dirpath, dirnames, filenames in os.walk(pkg_dir, followlinks=False):
+        if Path(dirpath) == pkg_dir and "ns" in dirnames:
+            dirnames.remove("ns")
+        dirnames[:] = sorted(d for d in dirnames if d not in (".git", "node_modules"))
+        for f in sorted(filenames):
+            if f.lower().endswith(".java"):
+                add(Path(dirpath) / f)
+    for a in sorted(assets, key=lambda x: x.qualified_name):
+        if not a.skip_text:
+            add(pkg_dir.joinpath("ns", *[p for p in a.namespace_path.split(".") if p], a.name, "node.ndf"))
+    return h.hexdigest()
 
 
 def analyse_package(
