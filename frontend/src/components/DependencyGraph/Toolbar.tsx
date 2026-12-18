@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowDownUp, ArrowRightLeft, Expand, Filter, Maximize, RotateCcw } from "lucide-react";
+import { ArrowDownUp, ArrowRightLeft, Expand, Filter, Maximize, MoveHorizontal, RotateCcw } from "lucide-react";
 import type { GraphDirection, GraphFilters } from "../../api/graphTypes";
 import { EXPAND_ALL_LIMIT } from "../../stores/graphStore";
 import { ASSET_TYPES, ASSET_TYPE_LABEL, CONFIDENCES, RELATIONSHIP_TYPES, RESOLUTIONS } from "./graphStyle";
@@ -40,6 +40,7 @@ export interface ToolbarProps {
   packages: string[];
   onFit: () => void;
   onRelayout: () => void;
+  onFitText: () => void;
   onReset: () => void;
   onLayoutDir: (d: LayoutDirection) => void;
   onDirection: (d: GraphDirection) => void;
@@ -56,6 +57,7 @@ export default function Toolbar(p: ToolbarProps) {
     <div role="toolbar" aria-label="Graph toolbar" className="relative flex flex-wrap items-center gap-1.5 border-b border-line bg-surface px-2 py-1.5">
       <button className={btn} onClick={p.onFit} title="Fit view"><Maximize size={13} />Fit</button>
       <button className={btn} onClick={p.onRelayout} title="Recompute layout"><ArrowDownUp size={13} />Layout</button>
+      <button className={btn} onClick={p.onFitText} title="Resize every node so its title is fully visible, then lay the graph out again. Select a node to resize it by hand."><MoveHorizontal size={13} />Resize to text</button>
       <button className={btn} onClick={p.onLayoutDir.bind(null, p.layoutDir === "RIGHT" ? "DOWN" : "RIGHT")} title="Toggle layout direction">
         <ArrowRightLeft size={13} />{p.layoutDir === "RIGHT" ? "Left-right" : "Top-down"}
       </button>
