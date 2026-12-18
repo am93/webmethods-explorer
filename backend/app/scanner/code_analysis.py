@@ -131,11 +131,15 @@ def irtnode_payloads(text: str):
 def _printable_runs(text: str) -> list[str]:
     runs: list[str] = []
     for run in _NONPRINT_RE.split(text):
-        # a length-prefix byte in front of a string can be printable: also offer the run without 1-2 bytes
-        for cut in (0, 1, 2):
-            if len(run) - cut >= 3:
-                runs.append(run[cut:])
+        # a length/marker byte in front of or behind a string can be printable and stick to it
+        for lead in (0, 1, 2):
+            if len(run) - lead >= 3:
+                runs.append(run[lead:])
     return runs
+
+
+def _trimmed(run: str) -> list[str]:
+    return [run[:-1], run[:-2]] if len(run) > 4 else []
 
 
 def decode_irtnode(b64: str) -> str | None:
@@ -167,6 +171,29 @@ def decode_irtnode(b64: str) -> str | None:
     for v in views:
         lines.extend(_printable_runs(v))
     return "\n".join(dict.fromkeys(lines))
+
+
+def names_in_decoded(
+    decoded: str, known: set[str], folded: dict[str, str] | None = None
+) -> list[tuple[str, int]]:
+    """Known names in the decoded text of IRTNODE_PROPERTY: (name, offset).
+
+    A marker byte behind a string can be printable and stick to the name (``...Orbit2SQLt``). So a line
+    that matches nothing is tried again without its last one or two characters. That fallback is only
+    used when the line has no match of its own, so ``getOrders`` is never reported as ``getOrder``."""
+    out: dict[tuple[str, int], None] = {}
+    offset = 0
+    for line in decoded.split("\n"):
+        hits = find_name_positions(line, known, folded)
+        if not hits:
+            for t in _trimmed(line):
+                hits = find_name_positions(t, known, folded)
+                if hits:
+                    break
+        for qn, _pos in hits:
+            out[(qn, offset)] = None
+        offset += len(line) + 1
+    return list(out)
 
 
 def _read(path: Path) -> str | None:
@@ -250,7 +277,7 @@ def analyse_package(
             decoded = decode_irtnode(payload)
             if not decoded:
                 continue
-            for qn, pos in find_name_positions(decoded, known, folded):
+            for qn, pos in names_in_decoded(decoded, known, folded):
                 if qn == a.qualified_name:
                     continue
                 # "connectionName" shortly before the name: the adapter service uses that connection
