@@ -56,6 +56,16 @@ export default function InstanceForm({ instance, onDone, onCancel }: { instance?
         </Field>
       </div>
 
+      <label className="flex items-start gap-2 text-xs">
+        <input type="checkbox" className="mt-0.5" checked={draft.analyzeCode} onChange={(e) => set("analyzeCode", e.target.checked)} />
+        <span>
+          Also search Java sources and adapter/trigger files for references to known services
+          <span className="block text-[11px] text-muted">
+            Text search for names that exist in the inventory; results are marked as inferred. Calls built at runtime are not found. Slower scan.
+          </span>
+        </span>
+      </label>
+
       {serverError && <div role="alert" className="rounded border border-red-500/40 bg-red-500/10 p-2 text-xs text-red-300">{serverError}</div>}
 
       {instance && (

@@ -102,7 +102,7 @@ def default_source_factory(app: FastAPI) -> SourceFactory:
             folder = str(cfg.get("folder_path") or "").strip()
             if not folder:
                 raise SourceError("scan_config.folder_path is required for source=folder", retryable=False)
-            return FolderInventorySource(Path(folder))
+            return FolderInventorySource(Path(folder), analyze_code=bool(cfg.get("analyze_code")))
         raise SourceError(
             "this instance is not a local-folder instance (scan_config.source must be 'folder')", retryable=False
         )
@@ -406,6 +406,45 @@ def _reresolve_unresolved(s: Session, instance_id: str, scan_id: str) -> None:
         )  # fmt: skip
         if covered:
             s.delete(d)
+
+
+def _code_analysis(sf, instance_id: str, scan_id: str, source, package_names: list[str]) -> tuple[int, list[str]]:
+    """Optional text search of Java sources and non-flow node files for names of known assets."""
+    from app.scanner.asset_types import REGISTRY as REG
+    from app.scanner.code_analysis import EVIDENCE_SOURCE, CodeAsset, analyse_package
+
+    structural = {REG.normalize("flow"), REG.normalize("record")}
+    refs: list[RawRef] = []
+    warnings: list[str] = []
+    with sf() as s, s.begin():
+        known = set(s.scalars(select(Asset.qualified_name).where(
+            Asset.instance_id == instance_id, Asset.removed_at.is_(None))))
+        s.execute(delete(Dependency).where(
+            Dependency.instance_id == instance_id, Dependency.evidence_source == EVIDENCE_SOURCE,
+            Dependency.source_package.in_(package_names)))
+        for pkg in package_names:
+            pkg_dir = source.package_dir(pkg)
+            if pkg_dir is None:
+                continue
+            rows = s.execute(select(Asset.qualified_name, Asset.asset_type, Asset.namespace_path, Asset.name,
+                                    Asset.extraction_status)
+                             .where(Asset.instance_id == instance_id, Asset.package_name == pkg,
+                                    Asset.removed_at.is_(None))).all()
+            assets = [CodeAsset(qn, typ, nsp or "", name, typ in structural or st == "error")
+                      for qn, typ, nsp, name, st in rows]
+            found, warns = analyse_package(pkg_dir, assets, known)
+            warnings.extend(warns)
+            for r in found:
+                refs.append(RawRef(
+                    owner_qualified_name=r.owner_qualified_name, owner_package=pkg, owner_type=r.owner_type,
+                    other_qualified_name=r.target_qualified_name, relationship_type=r.relationship_type,
+                    discovery_method="inferred", confidence="inferred", evidence_source=EVIDENCE_SOURCE,
+                    evidence={"file": r.file, "line": r.line},
+                ))
+        result = resolve_references(s, instance_id, refs)
+        inserted = store_dependencies(s, instance_id, [d for d in result.dependencies if d.target_asset_id],
+                                      scan_id=scan_id)
+    return inserted, warnings
 
 
 def _invalidate_checksums(sf, ids: list[str]) -> None:
@@ -805,6 +844,22 @@ class ScanManager:
                 await self._db(_add_errors, self.sf, run.scan_id, iid,
                                [ErrorRec("api", f"dependency refresh failed: {exc}", phase="dependencies")])  # fmt: skip
                 await self._db(_invalidate_checksums, self.sf, run.changed_ids)
+
+        if not run.cancel.is_set() and getattr(source, "analyze_code", False) and run.successes:
+            run.phase = "code analysis"
+            try:
+                found, warns = await self._db(
+                    _code_analysis, self.sf, iid, run.scan_id, source, sorted(names)
+                )
+                run.counters.dependencies_discovered += found
+                if warns:
+                    await self._db(_add_errors, self.sf, run.scan_id, iid,
+                                   [ErrorRec("extraction", w, phase="code analysis") for w in warns])  # fmt: skip
+            except Exception as exc:  # noqa: BLE001 - optional step: never fail the scan for it
+                log.exception("code analysis failed")
+                run.counters.api_errors += 1
+                await self._db(_add_errors, self.sf, run.scan_id, iid,
+                               [ErrorRec("extraction", f"code analysis failed: {exc}", phase="code analysis")])  # fmt: skip
 
         if run.cancel.is_set():
             return "cancelled"
