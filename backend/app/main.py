@@ -24,7 +24,6 @@ from app.api import assets as assets_api
 from app.database.database import create_db_engine, make_session_factory, run_migrations
 from app.portable.paths import AppPaths, resolve_paths, static_dir
 from app.services import scan_service, scheduler
-from app.services.connection_tester import ISConnectionTester
 from app.version import __version__
 
 log = logging.getLogger("wm_explorer")
@@ -40,7 +39,6 @@ def create_app(paths: AppPaths | None = None, static: Path | None = None) -> Fas
         app.state.paths = paths
         app.state.engine = engine
         app.state.session_factory = make_session_factory(engine)
-        app.state.connection_tester = ISConnectionTester()
         await scan_service.startup_recover(app)
         scheduler.start_scheduler(app)
         log.info("Database ready at %s", paths.database_file)
