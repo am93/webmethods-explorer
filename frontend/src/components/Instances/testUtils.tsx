@@ -29,6 +29,5 @@ export function renderWithClient(ui: ReactElement) {
 }
 
 export const instance = {
-  id: "i1", name: "DEV", host: "is.example.com", port: 5555, protocol: "https", username: "admin", has_credentials: true,
-  verify_tls: true, ca_bundle_path: null, timeout_s: 30, scan_config: null, created_at: "", updated_at: "",
+  id: "i1", name: "DEV", scan_config: { source: "folder", folder_path: "/x/Packages" }, created_at: "", updated_at: "",
 };

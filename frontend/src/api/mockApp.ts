@@ -46,9 +46,7 @@ export function installMockApp(): void {
     if (path === "/api/instances" && method === "GET") return json(instances);
     if (path === "/api/instances" && method === "POST") {
       const b = body as unknown as InstanceIn;
-      if (b.host === "nokeyring" && b.password) return json({ detail: "No OS keyring available" }, 503);
-      const i: InstanceOut = { id: `inst-${seq++}`, name: b.name, host: b.host, port: b.port, protocol: b.protocol, username: b.username,
-        has_credentials: !!b.password, verify_tls: b.verify_tls, ca_bundle_path: b.ca_bundle_path, timeout_s: b.timeout_s, scan_config: b.scan_config, created_at: now(), updated_at: now() };
+      const i: InstanceOut = { id: `inst-${seq++}`, name: b.name, scan_config: b.scan_config, created_at: now(), updated_at: now() };
       instances.push(i);
       return json(i, 201);
     }
@@ -57,15 +55,11 @@ export function installMockApp(): void {
       const idx = instances.findIndex((i) => i.id === m![1]);
       if (idx < 0) return json({ detail: "Unknown instance" }, 404);
       if (m[2] && method === "POST") {
-        const host = instances[idx].host;
-        if (host.includes("bad")) {
-          return json({ ok: false, steps: [{ name: "DNS lookup", ok: true, detail: "10.0.0.5" }, { name: "TLS handshake", ok: false, detail: "certificate verify failed" }], error_category: "tls" });
-        }
-        return json({ ok: true, steps: [{ name: "DNS lookup", ok: true, detail: "10.0.0.5" }, { name: "Connect", ok: true, detail: "12 ms" }, { name: "Authenticate", ok: true, detail: "Administrator" }, { name: "List packages", ok: true, detail: "42 packages" }], server_version: "11.1.0" });
+        return json({ ok: true, steps: [{ name: "folder", ok: true, detail: "42 packages found" }] });
       }
       if (method === "PUT") {
         const b = body as unknown as InstanceIn;
-        instances[idx] = { ...instances[idx], ...b, has_credentials: instances[idx].has_credentials || !!b.password, updated_at: now() } as InstanceOut;
+        instances[idx] = { ...instances[idx], ...b, updated_at: now() } as InstanceOut;
         return json(instances[idx]);
       }
       if (method === "DELETE") { instances.splice(idx, 1); return new Response(null, { status: 204 }); }

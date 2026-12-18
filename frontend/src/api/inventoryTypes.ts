@@ -13,14 +13,6 @@ export interface Page<T> {
 export interface InstanceOut {
   id: string;
   name: string;
-  host: string;
-  port: number;
-  protocol: string;
-  username: string;
-  has_credentials: boolean;
-  verify_tls: boolean;
-  ca_bundle_path: string | null;
-  timeout_s: number;
   scan_config: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;

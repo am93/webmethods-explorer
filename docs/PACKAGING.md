@@ -9,7 +9,6 @@ WebMethodsExplorer/
   WebMethodsExplorer[.exe]     console app (PyInstaller one-folder bootloader)
   _internal/                   Python runtime, dependencies, static/ (frontend), Alembic scripts, build_info.json
   README.txt  LICENSE.txt
-  config/instances.example.yaml
   data/  logs/  backups/       user data, created empty
 ```
 
@@ -72,7 +71,7 @@ existing database in place.
 1. Quit the app. 2. Back up `data/` and `config/` (copy the folder). 3. Extract the new zip over the old folder, or
 copy `config/ data/ logs/ backups/` into the new folder. Overwriting replaces the executable and `_internal/`
 and leaves user data untouched because the zip ships those directories empty (only a `.keep` file in
-`data/ logs/ backups/`; and `config/instances.example.yaml`, which you should not edit in place).
+`data/ logs/ backups/`).
 4. Delete stale files in `_internal/` if you want a clean runtime (old files left behind by an over-extract are normally harmless).
 
 Downgrading across a migration is not supported (Alembic scripts only go forward in this app); restore the backup.

@@ -2,29 +2,27 @@ import { describe, expect, it } from "vitest";
 import { draftFromInstance, emptyDraft, toPayload, validateDraft } from "./validation";
 
 describe("local folder instances", () => {
-  it("requires a folder path and nothing about host or credentials", () => {
-    const d = { ...emptyDraft(), name: "Repo", source: "folder" as const };
-    expect(validateDraft(d, { editing: false })).toEqual({ folderPath: "Folder path is required" });
-    expect(validateDraft({ ...d, folderPath: "D:\\Dev\\Packages" }, { editing: false })).toEqual({});
+  it("requires a name and a folder path", () => {
+    expect(validateDraft(emptyDraft())).toEqual({ name: "Name is required", folderPath: "Folder path is required" });
+    expect(validateDraft({ ...emptyDraft(), name: "Repo", folderPath: "D:\\Dev\\Packages" })).toEqual({});
   });
 
-  it("sends the folder in scan_config with placeholder connection fields and keeps include/exclude", () => {
+  it("sends only the name and scan_config, with trimmed path and include/exclude patterns", () => {
     const body = toPayload({
-      ...emptyDraft(), name: "Repo", source: "folder", folderPath: " D:\\Dev\\Packages ", packagesExclude: "Wm*, Default",
+      ...emptyDraft(), name: " Repo ", folderPath: " D:\\Dev\\Packages ", packagesExclude: "Wm*, Default",
     });
-    expect(body.scan_config).toEqual({ source: "folder", folder_path: "D:\\Dev\\Packages", packages_exclude: ["Wm*", "Default"] });
-    expect(body.host).toBe("local-folder");
-    expect(body).not.toHaveProperty("password");
+    expect(body).toEqual({
+      name: "Repo",
+      scan_config: { source: "folder", folder_path: "D:\\Dev\\Packages", packages_exclude: ["Wm*", "Default"] },
+    });
   });
 
-  it("round-trips an existing folder instance into the form", () => {
-    const d = draftFromInstance({
-      id: "1", name: "Repo", host: "local-folder", port: 1, protocol: "http", username: "-", has_credentials: false,
-      verify_tls: true, ca_bundle_path: null, timeout_s: 30, created_at: "", updated_at: "",
-      scan_config: { source: "folder", folder_path: "/x/Packages", packages_include: ["A*"] },
-    });
-    expect(d.source).toBe("folder");
+  it("round-trips an existing instance into the form and keeps unknown scan_config keys", () => {
+    const cfg = { source: "folder", folder_path: "/x/Packages", packages_include: ["A*"], concurrency: 2 };
+    const d = draftFromInstance({ id: "1", name: "Repo", created_at: "", updated_at: "", scan_config: cfg });
     expect(d.folderPath).toBe("/x/Packages");
     expect(d.packagesInclude).toBe("A*");
+    const body = toPayload({ ...d, packagesInclude: "" });
+    expect(body.scan_config).toEqual({ source: "folder", folder_path: "/x/Packages", concurrency: 2 });
   });
 });

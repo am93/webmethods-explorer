@@ -7,7 +7,7 @@ remembered in ``unknown_seen`` so the UI/ops can see which types still need a la
 
 The alias lists below are a convenience for the bundled fixtures and for spellings that
 are plausible for Integration Server; they are NOT verified against a real server
-(docs/IS_API_NOTES.md). Add real spellings with :func:`register_asset_type`.
+(see docs/LOCAL_FOLDER.md). Add real spellings with :func:`register_asset_type`.
 """
 from __future__ import annotations
 

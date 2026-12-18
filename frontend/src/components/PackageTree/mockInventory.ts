@@ -10,9 +10,8 @@ import type {
 const NOW = "2026-05-01T10:00:00Z";
 
 const instance: InstanceOut = {
-  id: "inst-1", name: "dev-is-01 (mock)", host: "localhost", port: 5555, protocol: "http",
-  username: "Administrator", has_credentials: true, verify_tls: true, ca_bundle_path: null,
-  timeout_s: 30, scan_config: null, created_at: NOW, updated_at: NOW,
+  id: "inst-1", name: "dev-packages (mock)", scan_config: { source: "folder", folder_path: "/mock/Packages" },
+  created_at: NOW, updated_at: NOW,
 };
 
 function mk(pkg: string, ns: string, name: string, type: string, extra: Partial<AssetOut> = {}): AssetOut {

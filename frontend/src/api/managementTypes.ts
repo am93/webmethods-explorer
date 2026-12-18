@@ -4,21 +4,9 @@ export type { InstanceOut };
 
 export interface InstanceIn {
   name: string;
-  host: string;
-  port: number;
-  protocol: "http" | "https";
-  username: string;
-  verify_tls: boolean;
-  ca_bundle_path: string | null;
-  timeout_s: number;
-  scan_config: Record<string, unknown> | null;
-  /** Write-only. Never returned by the API and never kept by the UI. */
-  password?: string;
-  /** Fallback when the OS keyring is unavailable (API answers 503): name of an env var holding the password. */
-  credential_env?: string;
+  /** `{ source: "folder", folder_path, packages_include?, packages_exclude? }` */
+  scan_config: Record<string, unknown>;
 }
-
-export type ErrorCategory = "auth" | "permission" | "timeout" | "tls" | "network" | "http" | "other";
 
 export interface TestStep {
   name: string;
@@ -29,8 +17,7 @@ export interface TestStep {
 export interface TestResult {
   ok: boolean;
   steps: TestStep[];
-  server_version?: string;
-  error_category?: ErrorCategory;
+  error_category?: string;
 }
 
 export type ScanKind = "full" | "incremental" | "package";

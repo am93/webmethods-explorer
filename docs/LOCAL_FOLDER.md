@@ -1,8 +1,7 @@
-# Local-folder source (no REST, no server load)
+# Local-folder source (the only source)
 
 Instance type **Local folder**: the app reads a *copy* of an Integration Server `Packages` folder from disk.
-It never connects to a server and never writes to the folder. Chosen because scanning a production IS via REST
-overloaded it (see `docs/IS_API_NOTES.md`, "Load on the server").
+It never connects to a server and never writes to the folder. The earlier REST access to the server was removed because scanning a production IS that way overloaded it.
 
 ## What to point it at
 The `Packages` folder (every sub-folder that contains a `manifest.v3` is a package), or a single package folder.

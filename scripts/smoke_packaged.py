@@ -156,7 +156,6 @@ def run_smoke(source: Path) -> None:
         root = exe.parent
         for name in ("README.txt", "LICENSE.txt"):
             check((root / name).is_file(), f"{name} shipped")
-        check((root / "config" / "instances.example.yaml").is_file(), "config/instances.example.yaml shipped")
         db = root / "data" / DB_NAME
 
         # --- run 1: default home (next to the executable) ---

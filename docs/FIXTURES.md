@@ -1,7 +1,7 @@
 # Scan fixtures (FixtureInventorySource)
 
 `FixtureInventorySource` reads a directory of JSON files in **our normalized shape** (not the
-Integration Server wire format - that is UNVERIFIED, see docs/IS_API_NOTES.md). It is used by
+Integration Server wire format). It is used by
 the scan tests and doubles as a demo mode: create an instance with
 
 ```json

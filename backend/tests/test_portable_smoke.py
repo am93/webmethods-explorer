@@ -40,7 +40,6 @@ def test_spec_bundles_the_paths_the_code_expects():
 def test_distribution_files_exist():
     for name in ("README.txt", "LICENSE.txt", "launcher.py"):
         assert (ROOT / "packaging" / name).is_file()
-    assert (ROOT / "config" / "instances.example.yaml").is_file()
 
 
 def test_archive_name_and_tag_sanitising():
