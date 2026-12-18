@@ -15,6 +15,22 @@ export interface GraphFilters {
   show_intra_package?: boolean;
 }
 
+/** Show only the entities of `package` related to the reference package `anchor` (see backend RelatedExpansion). */
+export interface RelatedExpansion {
+  anchor: string;
+  package: string;
+  direction: "outgoing" | "incoming";
+}
+
+/** Entity on the other side of a relation, for hover info. used_by: it uses this entity; uses: this entity uses it. */
+export interface RelatedRef {
+  direction: "used_by" | "uses";
+  package: string;
+  label: string;
+  qualified_name: string;
+  relationship_type: string;
+}
+
 export interface GraphRequest {
   instance_id: string;
   level: GraphLevel;
@@ -22,6 +38,7 @@ export interface GraphRequest {
   direction: GraphDirection;
   depth: number;
   expand_packages: string[];
+  expand_related?: RelatedExpansion[];
   filters: GraphFilters;
   max_nodes: number;
 }
@@ -35,6 +52,9 @@ export interface GraphNode {
   asset_id?: string;
   expandable: boolean;
   expanded: boolean;
+  /** Package takes part in a related-entities expansion. */
+  related_open?: boolean;
+  related?: RelatedRef[];
   extraction_status?: "ok" | "partial" | "error";
   coverage?: number | null;
 }

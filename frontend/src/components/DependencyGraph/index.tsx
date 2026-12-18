@@ -52,10 +52,10 @@ function Inner({ selection, onSelectNode, instanceId, mock }: DependencyGraphPro
         type: n.kind,
         position: manual.current[n.id] ?? g.positions[n.id] ?? old.get(n.id)?.position ?? { x: 0, y: 0 },
         selected: selectedIds.includes(n.id),
-        data: { node: n, emphasis: emphasisOf(n.id), dir },
+        data: { node: n, emphasis: emphasisOf(n.id), dir, reference: n.kind === "package" && g.references.includes(pkgName(n)) },
       }));
     });
-  }, [g.nodes, g.positions, g.layoutDir, selectedIds, emphasisOf, setFlowNodes]);
+  }, [g.nodes, g.positions, g.layoutDir, g.references, selectedIds, emphasisOf, setFlowNodes]);
 
   // Fresh layout (reset / direction change) discards manual positions.
   useEffect(() => { manual.current = {}; }, [g.layoutDir, g.state.filters, g.state.direction]);
@@ -92,14 +92,29 @@ function Inner({ selection, onSelectNode, instanceId, mock }: DependencyGraphPro
   }), [g.edges, selectedIds, hl, selectedEdge]);
 
   const actions = useMemo(() => ({
-    togglePackage: (name: string, expand: boolean) => (expand ? g.expandPackage(name) : g.collapsePackage(name)),
-  }), [g.expandPackage, g.collapsePackage]);
+    togglePackage: g.toggleRelated,
+  }), [g.toggleRelated]);
 
   const knownPackages = useMemo(
     () => [...new Set(g.nodes.filter((n) => n.package).map((n) => n.package))].sort(),
     [g.nodes],
   );
   const edgeInfo = g.edges.find((e) => e.id === selectedEdge);
+  const anchored = (node: GraphNode, dir: "outgoing" | "incoming") =>
+    g.state.related.some((r) => r.anchor === pkgName(node) && r.direction === dir);
+  const menuItems = (node: GraphNode): [string, () => void][] =>
+    node.kind === "package"
+      ? [
+          ["Expand outgoing", () => void g.expandRelated(node, "outgoing")],
+          ...(anchored(node, "outgoing") ? [["Collapse outgoing", () => g.collapseRelated(pkgName(node), "outgoing")] as [string, () => void]] : []),
+          ["Expand incoming", () => void g.expandRelated(node, "incoming")],
+          ...(anchored(node, "incoming") ? [["Collapse incoming", () => g.collapseRelated(pkgName(node), "incoming")] as [string, () => void]] : []),
+          [node.expanded ? "Hide all assets" : "Show all assets", () => (node.expanded ? g.collapsePackage : g.expandPackage)(pkgName(node))],
+        ]
+      : [
+          ["Expand outgoing", () => void g.expandNeighbors(node, "outgoing")],
+          ["Expand incoming", () => void g.expandNeighbors(node, "incoming")],
+        ];
 
   if (!g.ready) {
     return <div className="grid h-full place-items-center p-6 text-sm text-muted">Select a package or asset to view its dependency graph.</div>;
@@ -129,7 +144,7 @@ function Inner({ selection, onSelectNode, instanceId, mock }: DependencyGraphPro
             onNodeClick={(_, n) => { setSelectedEdge(null); setMenu(null); onSelectNode((n as FlowNode).data.node); }}
             onNodeDoubleClick={(_, n) => {
               const node = (n as FlowNode).data.node;
-              if (node.kind === "package" && node.expandable) (node.expanded ? g.collapsePackage : g.expandPackage)(pkgName(node));
+              if (node.kind === "package" && node.expandable) g.toggleRelated(node);
             }}
             onNodeContextMenu={(ev, n) => { ev.preventDefault(); setMenu({ node: (n as FlowNode).data.node, x: ev.clientX, y: ev.clientY }); }}
             onEdgeClick={(_, e) => setSelectedEdge(e.id)}
@@ -161,17 +176,10 @@ function Inner({ selection, onSelectNode, instanceId, mock }: DependencyGraphPro
           )}
           {menu && (
             <ul role="menu" className="fixed z-50 w-48 rounded-md border border-line bg-panel py-1 text-xs shadow-xl" style={{ left: menu.x, top: menu.y }}>
-              {[
-                ["Expand outgoing", () => g.expandNeighbors(menu.node, "outgoing")],
-                ["Expand incoming", () => g.expandNeighbors(menu.node, "incoming")],
-                ...(menu.node.kind === "package"
-                  ? [[menu.node.expanded ? "Collapse package" : "Expand package",
-                      () => (menu.node.expanded ? g.collapsePackage : g.expandPackage)(pkgName(menu.node))] as const]
-                  : []),
-              ].map(([label, fn]) => (
-                <li key={label as string}>
+              {menuItems(menu.node).map(([label, fn]) => (
+                <li key={label}>
                   <button role="menuitem" className="w-full px-3 py-1 text-left hover:bg-line"
-                    onClick={() => { (fn as () => void)(); setMenu(null); }}>{label as string}</button>
+                    onClick={() => { fn(); setMenu(null); }}>{label}</button>
                 </li>
               ))}
             </ul>

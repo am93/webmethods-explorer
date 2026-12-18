@@ -94,3 +94,35 @@ test("graph request hides dependencies inside a package unless the toggle is on"
   expect(calls[1].filters).not.toHaveProperty("show_intra_package");
   vi.unstubAllGlobals();
 });
+
+describe("reference packages and related entities", () => {
+  const pkg: GraphNode = { id: "pkg:Core", kind: "package", label: "Core", package: "Core", expandable: true, expanded: false };
+
+  it("marks reference packages with a ref badge", () => {
+    const view = (reference: boolean) =>
+      render(<PackageNode {...(({ data: { node: pkg, emphasis: "none", dir: "RIGHT", reference } }) as unknown as Parameters<typeof PackageNode>[0])} />);
+    const a = view(true);
+    expect(screen.getByText("ref")).toBeInTheDocument();
+    a.unmount();
+    view(false);
+    expect(screen.queryByText("ref")).toBeNull();
+  });
+
+  it("the chevron reads as open when the package takes part in a related-entities expansion", () => {
+    render(<PackageNode {...(({ data: { node: { ...pkg, related_open: true }, emphasis: "none", dir: "RIGHT" } }) as unknown as Parameters<typeof PackageNode>[0])} />);
+    expect(screen.getByRole("button", { name: "Collapse Core" })).toBeInTheDocument();
+  });
+
+  it("an entity shows on hover which reference entities it relates to", () => {
+    const node: GraphNode = {
+      ...asset("flow"), related: [
+        { direction: "used_by", package: "Ref", label: "callIt", qualified_name: "a.b:callIt", relationship_type: "invokes" },
+        { direction: "uses", package: "Ref", label: "doc", qualified_name: "a.docs:Doc", relationship_type: "uses_document" },
+      ],
+    };
+    render(<AssetNode {...props(node)} />);
+    const title = screen.getByTestId("node-asset").getAttribute("title") ?? "";
+    expect(title).toContain("used by Ref: a.b:callIt (invokes)");
+    expect(title).toContain("uses Ref: a.docs:Doc (uses_document)");
+  });
+});

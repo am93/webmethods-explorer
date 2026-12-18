@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { fetchGraph, isMockMode } from "../api/graphApi";
 import type { GraphDirection, GraphFilters, GraphNode, GraphRequest, GraphResponse } from "../api/graphTypes";
-import { EXPAND_ALL_LIMIT, buildRequest, graphReducer, initialGraphState, pkgName } from "../stores/graphStore";
+import {
+  EXPAND_ALL_LIMIT, buildRequest, graphReducer, initialGraphState, pkgName, relatedEntries, relatedEntriesForToggle,
+} from "../stores/graphStore";
 import { mockGraph } from "../components/DependencyGraph/mock";
 import { layoutGraph, type LayoutDirection } from "../components/DependencyGraph/layout";
 
@@ -32,7 +34,7 @@ export function useGraph({ instanceId, selection, mock }: UseGraphOptions) {
   );
 
   const selKey = selection.join("|");
-  const replaceKey = JSON.stringify([instanceId, selKey, state.direction, state.depth, state.filters, resetTick]);
+  const replaceKey = JSON.stringify([instanceId, selKey, state.direction, state.depth, state.filters, state.related, resetTick]);
   const expandedKey = state.expandedPackages.join("|");
 
   // Primary lazy load: replaces the graph when the query changes, merges when only expansion changed.
@@ -85,7 +87,44 @@ export function useGraph({ instanceId, selection, mock }: UseGraphOptions) {
     }
   }, [instanceId, run, state]);
 
+  const references = useMemo(() => (selKey ? selKey.split("|") : []).filter((s) => s.startsWith("pkg:")).map((s) => s.slice(4)), [selKey]);
+
+  /** "Expand outgoing/incoming" on a package: show only the entities of its neighbours that relate to it. */
+  const expandRelated = useCallback(async (node: GraphNode, direction: "outgoing" | "incoming") => {
+    const anchor = pkgName(node);
+    setLoading(true);
+    try {
+      // Look the neighbours up first so packages that are not on the graph yet are found too.
+      const found = await run(buildRequest(instanceId ?? "mock", [], { ...state, related: [] }, {
+        level: "package", seeds: [anchor], direction, depth: 1,
+      }));
+      const entries = relatedEntries([...Object.values(state.edges), ...found.edges], anchor, direction);
+      if (!entries.length) setError(`No ${direction} dependencies of ${anchor} found.`);
+      else dispatch({ type: "addRelated", entries });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [instanceId, run, state]);
+
+  const collapseRelated = useCallback((name: string, direction?: "outgoing" | "incoming") => {
+    dispatch({
+      type: "dropRelated",
+      drop: (e) => (direction ? e.anchor === name && e.direction === direction : e.anchor === name || e.package === name),
+    });
+  }, []);
+
+  /** The ">" button. */
+  const toggleRelated = useCallback((node: GraphNode) => {
+    const name = pkgName(node);
+    if (node.related_open) return collapseRelated(name);
+    const entries = relatedEntriesForToggle(Object.values(state.edges), name, references);
+    if (entries.length) dispatch({ type: "addRelated", entries });
+  }, [collapseRelated, references, state.edges]);
+
   return {
+    references, expandRelated, collapseRelated, toggleRelated,
     state, nodes, edges, positions, loading, error, ready, layoutDir,
     truncated: state.truncated,
     setLayoutDir,

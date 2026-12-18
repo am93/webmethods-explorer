@@ -9,7 +9,7 @@ import hashlib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 
-from sqlalchemy import Select, case, func, or_, select
+from sqlalchemy import Select, case, func, or_, select, tuple_
 from sqlalchemy.orm import Session, aliased
 
 from app.database.models import Asset, Dependency, Package
@@ -21,6 +21,7 @@ from app.dependencies.schemas import (
     GraphRequest,
     GraphResponse,
     GraphStats,
+    RelatedRef,
 )
 
 CHUNK = 500
@@ -358,9 +359,10 @@ def build_package_graph(session: Session, req: GraphRequest) -> GraphResponse:
         frontier = nxt
 
     expanded_pkgs = expand & visited
+    covered = _expand_related(session, req, acc, visited) if req.expand_related else set()
     # Aggregated package edges (skip those touching expanded packages and self loops).
     for src, tgt, ref, rel, conf, method, status, cnt, err in edge_rows:
-        if src in expanded_pkgs or tgt in expanded_pkgs or src == tgt:
+        if src in expanded_pkgs or tgt in expanded_pkgs or src == tgt or (src, tgt) in covered:
             continue
         if src not in visited or (tgt is not None and tgt not in visited):
             continue
@@ -381,6 +383,83 @@ def build_package_graph(session: Session, req: GraphRequest) -> GraphResponse:
         if node.kind == "package" and node.package in cov:
             node.coverage = float(cov[node.package]["ratio"])
     return acc.response()
+
+
+RELATED_CAP = 25  # counterpart entities listed per entity (hover info)
+
+
+def _expand_related(
+    session: Session, req: GraphRequest, acc: _Acc, visited: set[str]
+) -> set[tuple[str, str]]:
+    """Add only the entities of a package that are related to a reference (anchor) package.
+
+    Returns the (source package, target package) pairs now drawn at entity level, so the aggregated
+    package edge between them is not drawn a second time.
+    """
+    f = req.filters
+    out_pairs = {(e.anchor, e.package) for e in req.expand_related if e.direction == "outgoing"}
+    in_pairs = {(e.package, e.anchor) for e in req.expand_related if e.direction == "incoming"}
+    pairs = out_pairs | in_pairs
+    # Packages in the expansion read as "open" (chevron down) and must exist as boxes.
+    for e in req.expand_related:
+        for name in (e.anchor, e.package):
+            if acc.add_node(_pkg_node(name, False, {})):
+                visited.add(name)
+                acc.nodes[f"pkg:{name}"].related_open = True
+    stmt = select(Dependency).where(
+        Dependency.instance_id == req.instance_id,
+        Dependency.source_asset_id.is_not(None),
+        Dependency.target_asset_id.is_not(None),
+        tuple_(Dependency.source_package, Dependency.target_package).in_(sorted(pairs)),
+    )
+    stmt = _edge_filters(stmt, f).order_by(Dependency.id).limit(EXPANSION_ROW_CAP + 1)
+    rows = list(session.execute(stmt).scalars())
+    if len(rows) > EXPANSION_ROW_CAP:
+        rows = rows[:EXPANSION_ROW_CAP]
+        acc.truncated = True
+    ids = {x for d in rows for x in (d.source_asset_id, d.target_asset_id) if x}
+    assets: dict[str, Asset] = {}
+    for chunk in _chunks(list(ids)):
+        for a in session.execute(select(Asset).where(Asset.id.in_(chunk))).scalars():
+            assets[a.id] = a
+
+    def ok(a: Asset | None) -> bool:
+        if a is None or a.removed_at is not None:
+            return False
+        return not (f.asset_types and a.asset_type not in f.asset_types)
+
+    shown: set[tuple[str, str]] = set()
+    seen_rel: set[tuple[str, str, str, str]] = set()
+
+    def show(entity: Asset, other: Asset, kind: str, rel: str) -> str | None:
+        if not acc.add_node(_asset_node(entity)):
+            return None
+        node = acc.nodes[f"asset:{entity.id}"]
+        key = (entity.id, other.id, kind, rel)
+        if key not in seen_rel and len(node.related) < RELATED_CAP:
+            seen_rel.add(key)
+            node.related.append(RelatedRef(direction=kind, package=other.package_name, label=other.name,  # type: ignore[arg-type]
+                                           qualified_name=other.qualified_name, relationship_type=rel))
+        return node.id
+
+    for d in rows:
+        src, tgt = assets.get(d.source_asset_id), assets.get(d.target_asset_id)
+        if not (ok(src) and ok(tgt)):
+            continue
+        pair = (d.source_package, d.target_package or "")
+        if pair in out_pairs:  # the target is the entity of interest, consumed from the anchor
+            nid = show(tgt, src, "used_by", d.relationship_type)
+            if nid:
+                acc.add_edge(f"pkg:{pair[0]}", nid, d.relationship_type, d.confidence, d.resolution_status,
+                             [d.discovery_method], 1, d.resolution_status == "error")
+                shown.add(pair)
+        if pair in in_pairs:  # the source is the entity of interest, it consumes the anchor
+            nid = show(src, tgt, "uses", d.relationship_type)
+            if nid:
+                acc.add_edge(nid, f"pkg:{pair[1]}", d.relationship_type, d.confidence, d.resolution_status,
+                             [d.discovery_method], 1, d.resolution_status == "error")
+                shown.add(pair)
+    return shown
 
 
 def _expand(
