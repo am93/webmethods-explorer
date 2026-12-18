@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+from bisect import bisect_right
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,8 +18,15 @@ from pathlib import Path
 MAX_FILE_BYTES = 5_000_000
 EVIDENCE_SOURCE = "local_folder:code_text"
 
-_QN_RE = re.compile(r"[A-Za-z_][\w$.\-]*:[A-Za-z_][\w$\-]*")
-_PAIR_RE = re.compile(r'"([A-Za-z_][\w$.\-]*)"\s*,\s*"([A-Za-z_][\w$\-]*)"')
+# Name characters. The search is anchored on ':' and expands a bounded distance left and right: a pattern
+# with an unbounded run in front of ':' is quadratic on long unbroken text (a base64 blob froze the whole
+# server, because Python's regex engine holds the interpreter lock while matching).
+_LEFT_OK = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$.-")
+_RIGHT_OK = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$-")
+_FIRST_OK = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")
+MAX_LEFT = 400
+MAX_RIGHT = 200
+_PAIR_RE = re.compile(r'"([A-Za-z_][\w$.\-]{0,400})"\s{0,20},\s{0,20}"([A-Za-z_][\w$\-]{0,200})"')
 
 
 @dataclass(frozen=True)
@@ -42,16 +50,39 @@ class CodeRef:
     line: int
 
 
+def _qualified_names_at_colons(text: str):
+    """Yield (name, position) for every ``left:right`` made of name characters around a ':'."""
+    pos = text.find(":")
+    while pos != -1:
+        lo = pos
+        while lo > 0 and pos - lo < MAX_LEFT and text[lo - 1] in _LEFT_OK:
+            lo -= 1
+        while lo < pos and text[lo] not in _FIRST_OK:  # a name starts with a letter or underscore
+            lo += 1
+        hi = pos + 1
+        while hi < len(text) and hi - pos <= MAX_RIGHT and text[hi] in _RIGHT_OK:
+            hi += 1
+        if lo < pos and hi > pos + 1 and text[pos + 1] in _FIRST_OK:
+            yield text[lo:hi], lo
+        pos = text.find(":", pos + 1)
+
+
 def find_names(text: str, known: set[str]) -> list[tuple[str, int]]:
-    """(qualified name, line) for every known asset name mentioned in ``text``."""
-    hits: dict[tuple[str, int], None] = {}
+    """(qualified name, line) for every known asset name mentioned in ``text``. Linear in len(text)."""
+    if ":" not in text and '"' not in text:
+        return []
+    newlines: list[int] | None = None
 
     def line_of(pos: int) -> int:
-        return text.count("\n", 0, pos) + 1
+        nonlocal newlines
+        if newlines is None:
+            newlines = [i for i, c in enumerate(text) if c == "\n"]
+        return bisect_right(newlines, pos - 1) + 1
 
-    for m in _QN_RE.finditer(text):
-        if m.group(0) in known:
-            hits[(m.group(0), line_of(m.start()))] = None
+    hits: dict[tuple[str, int], None] = {}
+    for name, pos in _qualified_names_at_colons(text):
+        if name in known:
+            hits[(name, line_of(pos))] = None
     for m in _PAIR_RE.finditer(text):
         qn = f"{m.group(1)}:{m.group(2)}"
         if qn in known:

@@ -297,3 +297,26 @@ async def test_code_scan_holds_no_database_write_lock_while_reading_files(tmp_pa
     assert scan.status == "succeeded"
     assert probe and set(probe) == {"writable"}
     engine.dispose()
+
+
+def test_name_search_is_linear_on_pathological_text():
+    """A long unbroken run (e.g. base64) used to take minutes and froze the whole server."""
+    import time
+
+    from app.scanner.code_analysis import find_names
+
+    known = {"ns.a:svc", "x:y"}
+    blobs = ["A" * 3_000_000, "ab:" * 600_000, '"a",' * 500_000, "a." * 1_500_000 + ":", "\n".join(["w" * 100] * 30000)]
+    t = time.time()
+    for b in blobs:
+        find_names(b, known)
+    assert time.time() - t < 15
+
+
+def test_name_search_still_finds_names_and_lines():
+    from app.scanner.code_analysis import find_names
+
+    text = 'x\ncall("ns.a:svc");\nService.doInvoke("x", "y", in);\nhttp://nothing.here "k:v" ns.a:svcNOT\n'
+    got = dict(find_names(text, {"ns.a:svc", "x:y"}))
+    assert got == {"ns.a:svc": 2, "x:y": 3}
+    assert find_names("prefix_ns.a:svc.", {"ns.a:svc"}) == []  # not the same token
