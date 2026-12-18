@@ -1,4 +1,3 @@
-import logging
 from datetime import UTC, datetime
 
 import pytest
@@ -6,12 +5,8 @@ from fastapi.testclient import TestClient
 
 from app.api import assets, instances, packages
 from app.api import search as search_api
-from app.api.deps import ConnectionTarget, TestResult, TestStep
 from app.database.models import Asset, IntegrationServerInstance, Package
 from app.main import create_app
-from app.services.credentials import InMemoryCredentialStore
-
-SECRET = "s3cr3t-P@ssw0rd!"
 
 
 @pytest.fixture
@@ -29,16 +24,8 @@ def client(paths, tmp_path):
         yield c
 
 
-@pytest.fixture
-def store(client):
-    st = InMemoryCredentialStore()
-    client.app.state.credential_store = st
-    return st
-
-
-def inst_body(**kw):
-    b = {"name": "dev", "host": "is.example.com", "port": 5555, "protocol": "https",
-         "username": "Administrator", "password": SECRET}
+def inst_body(folder, **kw):
+    b = {"name": "dev", "scan_config": {"source": "folder", "folder_path": str(folder)}}
     b.update(kw)
     return b
 
@@ -80,87 +67,35 @@ def seeded(client):
 # --------------------------------------------------------------- instances
 
 
-def test_instance_crud_never_returns_or_persists_password(client, store, caplog):
-    caplog.set_level(logging.DEBUG)
-    r = client.post("/api/instances", json=inst_body())
+def test_instance_crud(client, tmp_path):
+    r = client.post("/api/instances", json=inst_body(tmp_path))
     assert r.status_code == 201, r.text
     out = r.json()
-    assert out["has_credentials"] is True and SECRET not in r.text and "password" not in out
-    assert "credential_ref" not in out
+    assert set(out) == {"id", "name", "scan_config", "created_at", "updated_at"}
     iid = out["id"]
-    assert store.secrets[iid] == SECRET
-    assert SECRET not in client.get("/api/instances").text
-    assert SECRET not in client.get(f"/api/instances/{iid}").text
-    # not in SQLite
-    with client.app.state.session_factory() as s:
-        row = s.get(IntegrationServerInstance, iid)
-        assert SECRET not in (row.credential_ref or "")
-        assert SECRET not in repr(vars(row))
-    # update without password keeps credentials, changes fields
-    r = client.put(f"/api/instances/{iid}", json=inst_body(password=None, port=8080))
-    assert r.status_code == 200 and r.json()["port"] == 8080 and r.json()["has_credentials"]
-    assert store.secrets[iid] == SECRET
+    assert client.get("/api/instances").json()[0]["id"] == iid
+    r = client.put(f"/api/instances/{iid}", json=inst_body(tmp_path, name="renamed"))
+    assert r.status_code == 200 and r.json()["name"] == "renamed"
     assert client.delete(f"/api/instances/{iid}").status_code == 204
-    assert iid not in store.secrets
     assert client.get(f"/api/instances/{iid}").status_code == 404
-    assert SECRET not in caplog.text
 
 
-@pytest.mark.parametrize("patch", [
-    {"port": 0}, {"port": 70000}, {"protocol": "ftp"}, {"host": "http://x"}, {"host": "a b"},
-    {"host": "x/y"}, {"name": "  "}, {"timeout_s": 0}, {"credential_env": "1BAD"},
+@pytest.mark.parametrize("body", [
+    {"name": "  ", "scan_config": {"folder_path": "/x"}},
+    {"name": "x", "scan_config": {}},
+    {"name": "x", "scan_config": {"source": "folder", "folder_path": "   "}},
+    {"name": "x"},
 ])
-def test_instance_validation(client, store, patch):
-    assert client.post("/api/instances", json=inst_body(**patch)).status_code == 422
+def test_instance_validation(client, body):
+    assert client.post("/api/instances", json=body).status_code == 422
 
 
-def test_instance_duplicate_name_and_404(client, store):
-    assert client.post("/api/instances", json=inst_body()).status_code == 201
-    assert client.post("/api/instances", json=inst_body()).status_code == 409
-    assert client.put("/api/instances/nope", json=inst_body()).status_code == 404
+def test_instance_duplicate_name_and_404(client, tmp_path):
+    assert client.post("/api/instances", json=inst_body(tmp_path)).status_code == 201
+    assert client.post("/api/instances", json=inst_body(tmp_path)).status_code == 409
+    assert client.put("/api/instances/nope", json=inst_body(tmp_path)).status_code == 404
     assert client.delete("/api/instances/nope").status_code == 404
-
-
-def test_env_credential_fallback_and_no_keyring(client, monkeypatch):
-    client.app.state.credential_store = InMemoryCredentialStore(available=False)
-    r = client.post("/api/instances", json=inst_body(name="nokr"))
-    assert r.status_code == 503 and SECRET not in r.text
-    r = client.post("/api/instances", json=inst_body(name="env", password=None,
-                                                     credential_env="WM_PW"))
-    assert r.status_code == 201 and r.json()["has_credentials"] is True
-    assert client.app.state.credential_store.resolve("env:WM_PW") is None
-    monkeypatch.setenv("WM_PW", "fromenv")
-    assert client.app.state.credential_store.resolve("env:WM_PW") == "fromenv"
-
-
-def test_connection_test_default_and_injected(client, store):
-    iid = client.post("/api/instances", json=inst_body()).json()["id"]
-    if hasattr(client.app.state, "connection_tester"):
-        del client.app.state.connection_tester  # exercise the no-tester fallback
-    r = client.post(f"/api/instances/{iid}/test").json()
-    assert r["ok"] is False and "not available" in r["steps"][0]["detail"]
-
-    seen = []
-
-    class T:
-        def test(self, target: ConnectionTarget):
-            seen.append(target)
-            return TestResult(ok=True, steps=[TestStep(name="login", ok=True)],
-                              server_version="11.1")
-
-    client.app.state.connection_tester = T()
-    r = client.post(f"/api/instances/{iid}/test").json()
-    assert r["ok"] and r["server_version"] == "11.1"
-    assert seen[0].password == SECRET and SECRET not in repr(seen[0])
     assert client.post("/api/instances/zzz/test").status_code == 404
-
-    class Boom:
-        def test(self, target):
-            raise RuntimeError(SECRET)
-
-    client.app.state.connection_tester = Boom()
-    r = client.post(f"/api/instances/{iid}/test")
-    assert r.status_code == 200 and r.json()["ok"] is False and SECRET not in r.text
 
 
 # ------------------------------------------------------- packages / assets
@@ -293,9 +228,7 @@ def test_search_falls_back_without_trigram_table(client, seeded):
     assert [i["name"] for i in r["items"]] == ["getOrderLines"]
 
 
-def test_null_scan_config_is_accepted_as_empty(client, store):
-    body = inst_body()
+def test_null_scan_config_is_a_validation_error_not_a_crash(client, tmp_path):
+    body = inst_body(tmp_path)
     body["scan_config"] = None
-    r = client.post("/api/instances", json=body)
-    assert r.status_code in (200, 201), r.text
-    assert r.json()["scan_config"] == {}
+    assert client.post("/api/instances", json=body).status_code == 422

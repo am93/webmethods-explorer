@@ -1,15 +1,12 @@
 """Pydantic models for the inventory API (see docs/API_CONTRACT.md)."""
 from __future__ import annotations
 
-import re
 from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 MAX_LIMIT = 500
-_HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$|^\[[0-9A-Fa-f:.]+\]$")
-_ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class Page[T](BaseModel):
@@ -20,19 +17,10 @@ class Page[T](BaseModel):
 
 
 class InstanceIn(BaseModel):
+    """A local folder holding a copy of the Integration Server ``Packages`` directory."""
+
     name: str = Field(min_length=1, max_length=200)
-    host: str = Field(min_length=1, max_length=255)
-    port: int = Field(ge=1, le=65535)
-    protocol: Literal["http", "https"] = "https"
-    username: str = Field(min_length=1, max_length=200)
-    verify_tls: bool = True
-    ca_bundle_path: str | None = Field(default=None, max_length=1024)
-    timeout_s: int = Field(default=30, ge=1, le=600)
     scan_config: dict[str, Any] = Field(default_factory=dict)
-    # Write-only. Stored in the OS keyring, never in SQLite, never returned.
-    password: str | None = Field(default=None, repr=False)
-    # Alternative to password: name of an env var holding it (keyring-less hosts).
-    credential_env: str | None = Field(default=None, max_length=200)
 
     @field_validator("scan_config", mode="before")
     @classmethod
@@ -42,11 +30,13 @@ class InstanceIn(BaseModel):
     @model_validator(mode="after")
     def _folder_needs_path(self) -> InstanceIn:
         cfg = self.scan_config
-        if cfg.get("source") == "folder" and not str(cfg.get("folder_path") or "").strip():
-            raise ValueError("scan_config.folder_path is required for a local-folder instance")
+        if cfg.get("source") in (None, "", "folder"):
+            cfg["source"] = "folder"
+            if not str(cfg.get("folder_path") or "").strip():
+                raise ValueError("scan_config.folder_path is required")
         return self
 
-    @field_validator("name", "username")
+    @field_validator("name")
     @classmethod
     def _strip(cls, v: str) -> str:
         v = v.strip()
@@ -54,34 +44,11 @@ class InstanceIn(BaseModel):
             raise ValueError("must not be blank")
         return v
 
-    @field_validator("host")
-    @classmethod
-    def _host(cls, v: str) -> str:
-        v = v.strip()
-        if not _HOST_RE.match(v):
-            raise ValueError("host must be a hostname or IP without scheme, port or path")
-        return v
-
-    @field_validator("credential_env")
-    @classmethod
-    def _env(cls, v: str | None) -> str | None:
-        if v is not None and not _ENV_RE.match(v):
-            raise ValueError("invalid environment variable name")
-        return v
-
 
 class InstanceOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str
     name: str
-    host: str
-    port: int
-    protocol: str
-    username: str
-    has_credentials: bool
-    verify_tls: bool
-    ca_bundle_path: str | None
-    timeout_s: int
     scan_config: dict[str, Any]
     created_at: datetime
     updated_at: datetime

@@ -32,7 +32,6 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from fastapi import FastAPI
-from pydantic import SecretStr
 from sqlalchemy import delete, exists, func, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -59,11 +58,8 @@ from app.scanner.inventory_source import (
     RawAsset,
     SourceError,
 )
-from app.scanner.is_connector import ISConnectorConfig, ISNotAllowedError
-from app.scanner.is_source import ISInventorySource
 from app.scanner.package_scanner import fetch_package
 from app.services.cache_service import TTLCache
-from app.services.credentials import KeyringCredentialStore
 
 log = logging.getLogger("wm_explorer.scan")
 T = TypeVar("T")
@@ -107,26 +103,8 @@ def default_source_factory(app: FastAPI) -> SourceFactory:
             if not folder:
                 raise SourceError("scan_config.folder_path is required for source=folder", retryable=False)
             return FolderInventorySource(Path(folder))
-        store = getattr(app.state, "credential_store", None) or KeyringCredentialStore()
-        password = store.resolve(instance.credential_ref)
-        if password is None:
-            raise SourceError("no credentials available for this instance", category="permission", retryable=False)
-        config = ISConnectorConfig(
-            host=instance.host, port=instance.port, protocol=instance.protocol,
-            username=instance.username, password=SecretStr(password), verify_tls=instance.verify_tls,
-            ca_bundle_path=instance.ca_bundle_path, timeout_s=float(instance.timeout_s),
-            # Opt-in only: read-only behaviour of the pub.assets services is UNVERIFIED.
-            enable_unverified_invokes=bool(cfg.get("enable_unverified_invokes", False)),
-            # Gentle on a production server: one request at a time, paced, with back-off.
-            max_concurrent=max(1, min(8, int(cfg.get("max_concurrent_requests", 1)))),
-            min_interval_s=max(0.0, float(cfg.get("request_interval_s", 0.5))),
-            timeout_cooldown_s=max(0.0, float(cfg.get("timeout_cooldown_s", 30))),
-        )  # fmt: skip
-        return ISInventorySource(
-            config,
-            expand_packages=bool(cfg.get("expand_packages", False)),
-            asset_timeout_s=float(cfg.get("asset_timeout_s", 60)),
-            chunk_dependencies=str(cfg.get("chunk_dependencies", "auto")),
+        raise SourceError(
+            "this instance is not a local-folder instance (scan_config.source must be 'folder')", retryable=False
         )
 
     return build
@@ -571,8 +549,6 @@ def _filter_packages(packages: list[PackageInfo], cfg: dict[str, Any]) -> list[P
 
 
 def _retryable(exc: BaseException) -> bool:
-    if isinstance(exc, ISNotAllowedError):
-        return False
     if isinstance(exc, SourceError):
         return exc.retryable
     return _category(exc) not in ("permission",)
