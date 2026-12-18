@@ -66,7 +66,7 @@ T = TypeVar("T")
 
 # dependency discovery methods produced by an inventory source (replaced on rescan)
 _SOURCE_METHODS = ("server_reported", "static")
-KINDS = ("full", "incremental", "package")
+KINDS = ("full", "incremental", "package", "code")
 ACTIVE_STATUSES = ("queued", "running")
 SourceFactory = Callable[[IntegrationServerInstance], "InventorySource | Awaitable[InventorySource]"]
 
@@ -806,8 +806,15 @@ class ScanManager:
                 run.phase = "scanning"
                 run.activity = None
                 await self._persist_state(run)
-                sem = asyncio.Semaphore(max(1, min(16, int(cfg.get("concurrency", 1)))))
-                await asyncio.gather(*(self._scan_package(run, source, p, sem) for p in packages))
+                if run.kind == "code":
+                    # only the optional text search over what is already in the inventory
+                    if not hasattr(source, "analyze_code"):
+                        raise SourceError("code analysis needs a local-folder instance", retryable=False)
+                    source.analyze_code = True
+                    run.packages_done = run.packages_total
+                else:
+                    sem = asyncio.Semaphore(max(1, min(16, int(cfg.get("concurrency", 1)))))
+                    await asyncio.gather(*(self._scan_package(run, source, p, sem) for p in packages))
                 names = {p.name for p in packages}
                 skipped = listed_all - names  # exist, but excluded by include/exclude or single-package scan
         except SourceError as exc:
@@ -845,7 +852,7 @@ class ScanManager:
                                [ErrorRec("api", f"dependency refresh failed: {exc}", phase="dependencies")])  # fmt: skip
                 await self._db(_invalidate_checksums, self.sf, run.changed_ids)
 
-        if not run.cancel.is_set() and getattr(source, "analyze_code", False) and run.successes:
+        if not run.cancel.is_set() and getattr(source, "analyze_code", False) and (run.successes or run.kind == "code"):
             run.phase = "code analysis"
             try:
                 found, warns = await self._db(
@@ -857,12 +864,15 @@ class ScanManager:
                                    [ErrorRec("extraction", w, phase="code analysis") for w in warns])  # fmt: skip
             except Exception as exc:  # noqa: BLE001 - optional step: never fail the scan for it
                 log.exception("code analysis failed")
+                dep_ok = dep_ok and run.kind != "code"  # the only purpose of a code scan: fail if it failed
                 run.counters.api_errors += 1
                 await self._db(_add_errors, self.sf, run.scan_id, iid,
                                [ErrorRec("extraction", f"code analysis failed: {exc}", phase="code analysis")])  # fmt: skip
 
         if run.cancel.is_set():
             return "cancelled"
+        if run.kind == "code" and not dep_ok:
+            return "failed"
         if run.failures and not run.successes:
             return "failed"
         if run.failures or not dep_ok:

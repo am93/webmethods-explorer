@@ -140,11 +140,11 @@ export default function ScansPanel({ initialInstanceId, onClose }: { initialInst
   const pkgNames = packages.data?.items.map((p) => p.name) ?? [];
   const chosenPkg = pkg || pkgNames[0] || "";
 
-  const run = () => {
+  const run = (k: ScanKind = kind) => {
     if (!instanceId) return;
     setNotice(null);
     start.mutate(
-      { instanceId, kind, pkg: kind === "package" ? chosenPkg : undefined },
+      { instanceId, kind: k, pkg: k === "package" ? chosenPkg : undefined },
       {
         onSuccess: (s) => { setStartedId(s.id); setViewId(null); },
         onError: (err) => {
@@ -194,12 +194,20 @@ export default function ScansPanel({ initialInstanceId, onClose }: { initialInst
               </select>
             </label>
           )}
-          <button className={btnPrimary} onClick={run} disabled={!instanceId || start.isPending || busy || (kind === "package" && !chosenPkg)}>
+          <button className={btnPrimary} onClick={() => run()} disabled={!instanceId || start.isPending || busy || (kind === "package" && !chosenPkg)}>
             {start.isPending ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />} Start scan
+          </button>
+          <button
+            className={btn}
+            onClick={() => run("code")}
+            disabled={!instanceId || start.isPending || busy}
+            title="Only searches Java sources and adapter/trigger files for references to known assets. Does not re-read the packages."
+          >
+            Re-scan code only
           </button>
         </div>
         <p className="text-[11px] text-muted">
-          Incremental skips assets whose checksum is unchanged. Only a complete scan can mark assets as removed; a partial, failed, cancelled or interrupted scan never removes assets.
+          "Re-scan code only" repeats just the text search of Java and similar files over the already scanned inventory. Incremental skips assets whose checksum is unchanged. Only a complete scan can mark assets as removed; a partial, failed, cancelled or interrupted scan never removes assets.
         </p>
         {!list.length && <div className="text-xs text-muted">No instances configured.</div>}
         {notice && <div role="alert" className="rounded border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-300">{notice}</div>}
