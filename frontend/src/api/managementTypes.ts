@@ -20,7 +20,7 @@ export interface TestResult {
   error_category?: string;
 }
 
-export type ScanKind = "full" | "incremental" | "package";
+export type ScanKind = "full" | "incremental" | "package" | "code";
 export type ScanStatus = "queued" | "running" | "succeeded" | "partial" | "failed" | "cancelled" | "interrupted";
 
 export interface ScanProgress {

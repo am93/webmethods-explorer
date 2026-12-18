@@ -240,3 +240,26 @@ async def test_code_analysis_is_off_by_default(tmp_path):
     with sf() as s:
         assert not list(s.scalars(select(Dependency).where(Dependency.discovery_method == "inferred")))
     engine.dispose()
+
+
+async def test_code_only_scan_adds_inferred_edges_without_rereading_or_removing(tmp_path):
+    root = tmp_path / "P"
+    mkpkg(root, "Core", {"util.log:write": []})
+    w(root / "App/manifest.v3", manifest())
+    w(root / "App/ns/app/trg/node.ndf",
+      '<Values version="2.0"><value name="node_type">trigger</value><value name="svc">util.log:write</value></Values>')
+    engine, sf, iid, mgr = setup_db(tmp_path, root)  # analyze_code NOT set in the instance
+    await run(mgr, sf, iid)
+    with sf() as s:
+        assert not list(s.scalars(select(Dependency).where(Dependency.discovery_method == "inferred")))
+        before = s.scalar(select(Asset).where(Asset.qualified_name == "app:trg")).last_scanned_at
+    shutil.rmtree(root / "Core")  # a plain scan would now mark Core removed; a code scan must not
+    scan = await run(mgr, sf, iid, "code")
+    assert scan.status == "succeeded" and scan.kind == "code" and scan.complete is False
+    assert scan.assets_removed == 0
+    with sf() as s:
+        assert s.scalar(select(Asset).where(Asset.qualified_name == "app:trg")).last_scanned_at == before
+        assert s.scalar(select(Asset).where(Asset.qualified_name == "util.log:write")).removed_at is None
+        deps = list(s.scalars(select(Dependency).where(Dependency.discovery_method == "inferred")))
+    assert len(deps) == 1 and deps[0].relationship_type == "references"
+    engine.dispose()

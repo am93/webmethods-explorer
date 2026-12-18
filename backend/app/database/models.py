@@ -115,7 +115,7 @@ class Scan(Base):
     instance_id: Mapped[str] = mapped_column(
         ForeignKey("integration_server_instance.id", ondelete="CASCADE"), index=True
     )
-    kind: Mapped[str] = mapped_column(String(20))  # full | incremental | package
+    kind: Mapped[str] = mapped_column(String(20))  # full | incremental | package | code
     status: Mapped[str] = mapped_column(String(20), default="queued")
     # Only a complete (non-partial, non-failed) scan may mark assets removed.
     complete: Mapped[bool] = mapped_column(Boolean, default=False)

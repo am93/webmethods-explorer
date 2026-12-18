@@ -110,3 +110,17 @@ test("cancel gives immediate feedback and shows live status details", async () =
   expect(await screen.findByRole("button", { name: /Cancelling/ })).toBeDisabled();
   expect(await screen.findByRole("status")).toHaveTextContent(/Cancel requested/);
 });
+
+test("Re-scan code only starts a scan of kind code, whatever scan type is selected", async () => {
+  const calls = stubFetch((r) => {
+    if (r.path === "/api/instances") return [instance];
+    if (r.method === "POST" && r.path === "/api/scans") return { ...base, kind: "code" };
+    if (r.path.startsWith("/api/scans?")) return { items: [], total: 0, limit: 25, offset: 0 };
+    return {};
+  });
+  renderWithClient(<ScansPanel initialInstanceId="i1" onClose={() => {}} />);
+  await screen.findByRole("option", { name: "DEV" });
+  fireEvent.click(screen.getByLabelText("Full"));
+  fireEvent.click(screen.getByRole("button", { name: /Re-scan code only/ }));
+  await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ instance_id: "i1", kind: "code" }));
+});
