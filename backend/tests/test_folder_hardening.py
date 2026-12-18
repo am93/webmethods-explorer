@@ -1,0 +1,195 @@
+"""Regression tests for the backend QA findings (local-folder scope)."""
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+
+import pytest
+from sqlalchemy import select, update
+from test_folder_source import flow_node, flow_xml, manifest, w
+
+from app.database.database import create_db_engine, make_session_factory, run_migrations
+from app.database.models import Asset, Dependency, IntegrationServerInstance, Package, Scan
+from app.scanner.folder_source import FolderInventorySource
+from app.scanner.inventory_source import SourceError
+from app.services.scan_service import ScanManager, _recover_interrupted, default_source_factory
+
+
+class _App:
+    class state:  # noqa: N801
+        credential_store = None
+
+
+def setup_db(tmp_path, root, **cfg):
+    engine = create_db_engine(tmp_path / "t.db")
+    run_migrations(engine)
+    sf = make_session_factory(engine)
+    with sf() as s, s.begin():
+        i = IntegrationServerInstance(name="F", host="local", port=1, username="-",
+                                      scan_config={"source": "folder", "folder_path": str(root), **cfg})
+        s.add(i)
+        s.flush()
+        iid = i.id
+    return engine, sf, iid, ScanManager(sf, default_source_factory(_App()), backoff_s=0)
+
+
+async def run(mgr, sf, iid, kind="full"):
+    sid = await mgr.start(iid, kind, None)
+    await mgr.wait(sid)
+    with sf() as s:
+        return s.get(Scan, sid)
+
+
+def mkpkg(root, name, assets: dict[str, list[str]]):
+    """assets: 'a.b:svc' -> services it invokes."""
+    w(root / name / "manifest.v3", manifest())
+    for qn, calls in assets.items():
+        ns, _, leaf = qn.partition(":")
+        d = root / name / "ns" / ns.replace(".", "/") / leaf
+        w(d / "node.ndf", flow_node())
+        w(d / "flow.xml", flow_xml(*calls))
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX permissions")
+async def test_unreadable_directory_is_a_partial_scan_and_removes_nothing(tmp_path):
+    root = tmp_path / "P"
+    mkpkg(root, "pkg", {"p.q:svc1": [], "p.r:svc2": []})
+    engine, sf, iid, mgr = setup_db(tmp_path, root)
+    assert (await run(mgr, sf, iid)).status == "succeeded"
+    locked = root / "pkg/ns/p/q"
+    locked.chmod(0)
+    try:
+        scan = await run(mgr, sf, iid)
+    finally:
+        locked.chmod(0o755)
+    assert scan.status in ("failed", "partial") and scan.complete is False
+    with sf() as s:
+        live = list(s.scalars(select(Asset.qualified_name).where(Asset.removed_at.is_(None))))
+    assert sorted(live) == ["p.q:svc1", "p.r:svc2"]
+    engine.dispose()
+
+
+async def test_removed_asset_edges_become_unresolved(tmp_path):
+    root = tmp_path / "P"
+    mkpkg(root, "pkgA", {"x:svcA": ["y:svcB"]})
+    mkpkg(root, "pkgB", {"y:svcB": []})
+    engine, sf, iid, mgr = setup_db(tmp_path, root)
+    await run(mgr, sf, iid)
+    shutil.rmtree(root / "pkgB")
+    scan = await run(mgr, sf, iid)
+    assert scan.status == "succeeded" and scan.assets_removed == 1
+    with sf() as s:
+        deps = list(s.scalars(select(Dependency)))
+    assert len(deps) == 1
+    assert deps[0].target_asset_id is None and deps[0].resolution_status == "unresolved"
+    assert deps[0].target_ref == "y:svcB"
+    engine.dispose()
+
+
+async def test_reresolved_edges_keep_static_evidence(tmp_path):
+    root = tmp_path / "P"
+    mkpkg(root, "pkgA", {"x:svcA": ["y:svcB"]})
+    engine, sf, iid, mgr = setup_db(tmp_path, root)
+    await run(mgr, sf, iid)
+    mkpkg(root, "pkgB", {"y:svcB": []})
+    await run(mgr, sf, iid, "incremental")
+    with sf() as s:
+        d = s.scalars(select(Dependency).where(Dependency.resolution_status == "resolved")).one()
+    assert (d.discovery_method, d.confidence) == ("static", "static")
+    engine.dispose()
+
+
+async def test_excluded_package_is_not_marked_removed(tmp_path):
+    root = tmp_path / "P"
+    mkpkg(root, "keep", {"k:svc": []})
+    mkpkg(root, "skip", {"s:svc": []})
+    engine, sf, iid, mgr = setup_db(tmp_path, root)
+    await run(mgr, sf, iid)
+    with sf() as s, s.begin():
+        s.execute(update(IntegrationServerInstance).values(
+            scan_config={"source": "folder", "folder_path": str(root), "packages_exclude": ["skip"]}))
+    scan = await run(mgr, sf, iid)
+    assert scan.assets_removed == 0
+    with sf() as s:
+        assert s.scalar(select(Asset).where(Asset.package_name == "skip")).removed_at is None
+        assert s.scalar(select(Package).where(Package.name == "skip")).removed_at is None
+    engine.dispose()
+
+
+async def test_interrupted_scan_forces_dependency_refresh_next_time(tmp_path):
+    root = tmp_path / "P"
+    mkpkg(root, "pkgA", {"x:svcA": ["x:svcB"], "x:svcB": []})
+    engine, sf, iid, mgr = setup_db(tmp_path, root)
+    await run(mgr, sf, iid)
+    with sf() as s, s.begin():  # simulate: crash after assets were committed but before dependencies
+        s.execute(update(Dependency.__table__).values(id=Dependency.id).where(False))
+        for d in s.scalars(select(Dependency)):
+            s.delete(d)
+        s.add(Scan(instance_id=iid, kind="full", status="running"))
+    assert _recover_interrupted(sf) == 1
+    scan = await run(mgr, sf, iid, "incremental")
+    assert scan.status == "succeeded" and scan.dependencies_discovered == 1
+    with sf() as s:
+        assert len(list(s.scalars(select(Dependency)))) == 1
+    engine.dispose()
+
+
+def test_symlinked_node_file_is_not_followed(tmp_path):
+    outside = tmp_path / "secret.xml"
+    w(outside, '<Values version="2.0"><value name="svc_type">SECRETVALUE</value></Values>')
+    root = tmp_path / "P"
+    w(root / "pkg/manifest.v3", manifest())
+    d = root / "pkg/ns/a/s"
+    d.mkdir(parents=True)
+    try:
+        (d / "node.ndf").symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    src = FolderInventorySource(root)
+
+    async def go():
+        pkgs = await src.list_packages()
+        return await src.list_package_assets(pkgs[0].name, set())
+
+    import asyncio
+    assets = asyncio.run(go())
+    assert all("SECRETVALUE" not in str(a.raw) and a.asset_type != "SECRETVALUE" for a in assets)
+
+
+def test_symlinked_ns_root_is_refused(tmp_path):
+    real = tmp_path / "elsewhere"
+    (real / "a/s").mkdir(parents=True)
+    w(real / "a/s/node.ndf", flow_node())
+    root = tmp_path / "P"
+    w(root / "pkg/manifest.v3", manifest())
+    try:
+        (root / "pkg/ns").symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    src = FolderInventorySource(root)
+
+    import asyncio
+
+    async def go():
+        pkgs = await src.list_packages()
+        return await src.list_package_assets(pkgs[0].name, set())
+
+    with pytest.raises(SourceError):
+        asyncio.run(go())
+
+
+def test_utf16_doctype_is_refused(tmp_path):
+    from app.scanner.folder_source import _has_dtd
+
+    xml = '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "bbbb">]><Values><value name="svc_type">&a;</value></Values>'
+    assert _has_dtd(xml.encode("utf-16"))
+    assert _has_dtd(xml.encode("utf-16-le"))
+    assert not _has_dtd(b'<Values><value name="svc_type">flow</value></Values>')
+
+
+def test_search_with_nul_does_not_match_everything(client):
+    r = client.get("/api/search", params={"q": "a\x00"})
+    assert r.status_code in (200, 422)
+    if r.status_code == 200:
+        assert r.json()["total"] == 0

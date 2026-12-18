@@ -160,6 +160,9 @@ class Dependency(Base):
         Index("ix_dep_instance_source", "instance_id", "source_asset_id"),
         Index("ix_dep_instance_target", "instance_id", "target_asset_id"),
         Index("ix_dep_pkgs", "instance_id", "source_package", "target_package"),
+        # FK columns on their own: deleting assets/instances cascades through these
+        Index("ix_dep_source_asset", "source_asset_id"),
+        Index("ix_dep_target_asset", "target_asset_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

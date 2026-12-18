@@ -19,6 +19,8 @@ from app.services.backup_service import apply_pending_restore
 def find_free_port(host: str, start: int, attempts: int = 100) -> int:
     for port in range(start, start + attempts):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            if sys.platform != "win32":  # on Windows SO_REUSEADDR would allow stealing a busy port
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 s.bind((host, port))
             except OSError:

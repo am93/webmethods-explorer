@@ -23,6 +23,7 @@ import asyncio
 import fnmatch
 import inspect
 import logging
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
@@ -32,7 +33,7 @@ from typing import Any, TypeVar
 
 from fastapi import FastAPI
 from pydantic import SecretStr
-from sqlalchemy import delete, exists, or_, select, update
+from sqlalchemy import delete, exists, func, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.database.models import (
@@ -196,6 +197,19 @@ def _write_scan(sf, scan_id: str, counters: Counters | None = None, **fields: An
         s.execute(update(Scan).where(Scan.id == scan_id).values(**values))
 
 
+def _write_progress(sf, run) -> None:
+    """Heartbeat / progress write; dropped once the final state has been written."""
+    with run.write_lock:
+        if not run.closed:
+            _write_scan(sf, run.scan_id, run.counters, progress=run.progress)
+
+
+def _write_final(sf, run, **fields: Any) -> None:
+    with run.write_lock:
+        run.closed = True
+        _write_scan(sf, run.scan_id, run.counters, progress=run.progress, **fields)
+
+
 def _add_errors(sf, scan_id: str, instance_id: str, errors: list[ErrorRec]) -> None:
     with sf() as s, s.begin():
         _insert_errors(s, scan_id, instance_id, errors)
@@ -321,11 +335,12 @@ def _persist_package(
             retry = (
                 a.extraction_status != "ok" or a.references_error or a.dependents_error  # previously degraded
             ) and not is_new
+            revived = (not is_new) and a.removed_at is not None  # came back after being removed
             a.package_id = pkg.id
             _apply_full(a, ra, now)
             if changed:
                 s.add(AssetSnapshot(asset_id=a.id, scan_id=scan_id, checksum=ra.checksum, raw=ra.raw))
-            if changed or force or retry:
+            if changed or force or retry or revived:
                 out.changed_ids.append(a.id)
                 for e in ra.references:
                     out.refs.append(_raw_ref(ra, info.name, e, "references", a.id, evidence_source, discovery_method))
@@ -367,8 +382,7 @@ def _refresh_dependencies(
         result = resolve_references(s, instance_id, refs)
         inserted = store_dependencies(s, instance_id, result.dependencies, scan_id=scan_id)
         unresolved = result.unresolved_count
-        if new_assets:
-            _reresolve_unresolved(s, instance_id, scan_id)
+        _reresolve_unresolved(s, instance_id, scan_id)
     return inserted, unresolved
 
 
@@ -387,6 +401,7 @@ def _reresolve_unresolved(s: Session, instance_id: str, scan_id: str) -> None:
         RawRef(owner_qualified_name=a.qualified_name, owner_package=a.package_name, owner_type=a.asset_type,
                other_qualified_name=d.target_ref or "", other_package=d.target_package,
                relationship_type=d.relationship_type, evidence_source=d.evidence_source,
+               discovery_method=d.discovery_method,
                evidence={k: v for k, v in (d.evidence or {}).items() if k == "reported_by"})
         for d, a in rows
     ]  # fmt: skip
@@ -422,27 +437,60 @@ def _invalidate_checksums(sf, ids: list[str]) -> None:
             s.execute(update(Asset).where(Asset.id.in_(chunk)).values(checksum=None))
 
 
-def _mark_removed(sf, instance_id: str, seen: set[tuple[str, str, str]], package_names: set[str]) -> int:
+def _invalidate_instance_checksums(sf, instance_ids: set[str] | list[str]) -> None:
+    """After an interrupted scan the dependency refresh may never have run: force a full re-read."""
+    with sf() as s, s.begin():
+        for iid in instance_ids:
+            s.execute(update(Asset).where(Asset.instance_id == iid).values(checksum=None))
+
+
+def _mark_removed(
+    sf, instance_id: str, seen: set[tuple[str, str, str]], package_names: set[str],
+    skipped_packages: frozenset[str] | set[str] = frozenset(),
+) -> int:
+    """Mark assets that are no longer there as removed.
+
+    ``skipped_packages`` are packages that exist but were excluded from this scan: they are
+    left alone. Edges from removed assets are deleted; edges that pointed at them become
+    unresolved so no reader shows a link to something that is gone.
+    """
     now = utcnow()
     with sf() as s, s.begin():
         gone = [
             aid for aid, pkg, qn, typ in s.execute(
                 select(Asset.id, Asset.package_name, Asset.qualified_name, Asset.asset_type)
                 .where(Asset.instance_id == instance_id, Asset.removed_at.is_(None))
-            ) if (pkg, qn, typ) not in seen
+            ) if (pkg, qn, typ) not in seen and pkg not in skipped_packages
         ]  # fmt: skip
         for chunk in _chunks(gone):
             s.execute(update(Asset).where(Asset.id.in_(chunk)).values(removed_at=now))
+            s.execute(delete(Dependency).where(Dependency.source_asset_id.in_(chunk)))
+            s.execute(
+                update(Dependency)
+                .where(Dependency.target_asset_id.in_(chunk))
+                .values(
+                    target_ref=func.coalesce(
+                        Dependency.target_ref,
+                        select(Asset.qualified_name).where(Asset.id == Dependency.target_asset_id).scalar_subquery(),
+                    ),
+                    target_asset_id=None,
+                    resolution_status="unresolved",
+                )
+            )
         s.execute(
             update(Package)
             .where(Package.instance_id == instance_id, Package.removed_at.is_(None),
-                   Package.name.not_in(package_names))
+                   Package.name.not_in(package_names | set(skipped_packages)))
             .values(removed_at=now)
         )  # fmt: skip
         return len(gone)
 
 
 def _recover_interrupted(sf) -> int:
+    with sf() as s:
+        stuck = set(s.scalars(select(Scan.instance_id).where(Scan.status.in_(ACTIVE_STATUSES))))
+    if stuck:
+        _invalidate_instance_checksums(sf, stuck)
     with sf() as s, s.begin():
         res = s.execute(
             update(Scan).where(Scan.status.in_(ACTIVE_STATUSES))
@@ -462,6 +510,8 @@ class _Run:
     package: str | None
     cancel: asyncio.Event = field(default_factory=asyncio.Event)
     db_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    write_lock: threading.Lock = field(default_factory=threading.Lock)  # serialises scan-row writes (threads)
+    closed: bool = False  # set by the final write: later progress writes are dropped
     counters: Counters = field(default_factory=Counters)
     task: asyncio.Task | None = None
     packages_total: int = 0
@@ -675,8 +725,11 @@ class ScanManager:
             # task cancelled by shutdown(): leave a truthful terminal state
             if run.heartbeat:
                 run.heartbeat.cancel()
-            _write_scan(self.sf, run.scan_id, run.counters, status="interrupted", complete=False,
-                        ended_at=utcnow(), progress=run.progress)  # fmt: skip
+            _write_final(self.sf, run, status="interrupted", complete=False, ended_at=utcnow())
+            try:  # dependencies of this scan's assets may be missing: force a re-read next time
+                _invalidate_instance_checksums(self.sf, [iid])
+            except Exception:  # noqa: BLE001
+                log.exception("could not invalidate checksums after interruption")
             raise
         except Exception as exc:  # noqa: BLE001 - last-resort: persist as failed
             log.exception("scan %s crashed", run.scan_id)
@@ -691,8 +744,7 @@ class ScanManager:
             run.phase = "done"
             run.activity = None
             run.in_progress.clear()
-            await self._db(_write_scan, self.sf, run.scan_id, run.counters, status=status, complete=complete,
-                           ended_at=utcnow(), progress=run.progress)  # fmt: skip
+            await self._db(_write_final, self.sf, run, status=status, complete=complete, ended_at=utcnow())
         finally:
             self._runs.pop(iid, None)
             self._by_scan.pop(run.scan_id, None)
@@ -706,7 +758,7 @@ class ScanManager:
 
     async def _persist_state(self, run: _Run) -> None:
         async with run.db_lock:
-            await self._db(_write_scan, self.sf, run.scan_id, run.counters, progress=run.progress)
+            await self._db(_write_progress, self.sf, run)
 
     async def _execute(self, run: _Run) -> str:
         iid = run.instance.id
@@ -718,6 +770,11 @@ class ScanManager:
                 run.phase = "listing"
                 await self._persist_activity(run)
                 packages = await guard(source.list_packages, "list_packages")
+                listed_all = {p.name for p in packages}
+                listing_warnings = list(getattr(source, "drain_warnings", lambda: [])())
+                if listing_warnings:  # not tied to the first package scanned
+                    await self._db(_add_errors, self.sf, run.scan_id, iid,
+                                   [ErrorRec("extraction", w, phase="warning") for w in listing_warnings])  # fmt: skip
                 try:
                     types = await self.cache.get_or_load(
                         iid, "asset_types", lambda: guard(source.list_asset_types, "list_asset_types")
@@ -737,6 +794,7 @@ class ScanManager:
                 sem = asyncio.Semaphore(max(1, min(16, int(cfg.get("concurrency", 1)))))
                 await asyncio.gather(*(self._scan_package(run, source, p, sem) for p in packages))
                 names = {p.name for p in packages}
+                skipped = listed_all - names  # exist, but excluded by include/exclude or single-package scan
         except SourceError as exc:
             run.counters.api_errors += 1
             await self._db(_add_errors, self.sf, run.scan_id, iid,
@@ -745,7 +803,7 @@ class ScanManager:
         except asyncio.CancelledError:
             if not run.cancel.is_set():
                 raise
-            names = set()  # cooperative cancel raised inside a guarded call
+            names, skipped = set(), set()  # cooperative cancel raised inside a guarded call
         except Exception as exc:  # noqa: BLE001
             run.counters.api_errors += 1
             await self._db(_add_errors, self.sf, run.scan_id, iid,
@@ -781,7 +839,9 @@ class ScanManager:
         if run.kind == "full":
             run.phase = "removal"
             try:
-                run.counters.assets_removed = await self._db(_mark_removed, self.sf, iid, run.seen, names)
+                run.counters.assets_removed = await self._db(
+                    _mark_removed, self.sf, iid, run.seen, names, skipped
+                )
             except Exception as exc:  # noqa: BLE001
                 run.counters.api_errors += 1
                 await self._db(_add_errors, self.sf, run.scan_id, iid,

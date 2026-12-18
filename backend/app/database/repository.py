@@ -236,7 +236,7 @@ class SearchParams:
 
 
 def search_assets(s: Session, p: SearchParams) -> tuple[list[Asset], int]:
-    qs = p.q.strip()
+    qs = p.q.replace("\x00", " ").strip()  # NUL would truncate LIKE patterns and match everything
     if not qs:
         return [], 0
     fts = fts_query(qs)
@@ -269,7 +269,10 @@ def search_assets(s: Session, p: SearchParams) -> tuple[list[Asset], int]:
         deprecated=p.deprecated,
         extraction_status=p.extraction_status,
     )
-    total = s.scalar(select(func.count()).select_from(base.subquery())) or 0
+    try:
+        total = s.scalar(select(func.count()).select_from(base.subquery())) or 0
+    except OperationalError:
+        return [], 0
     lq = qs.lower()
     rank = text(
         "CASE WHEN lower(asset.name) = :lq THEN 0 "
