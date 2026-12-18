@@ -28,6 +28,21 @@ export function edgeStyle(e: GraphEdge, opts: { dim?: boolean; hot?: boolean; se
   };
 }
 
+/** Stable colour per package name (same name -> same colour in every view and session).
+ * 24 hues x 2 lightness levels; works on light and dark backgrounds (tint is translucent). */
+export function packageColor(name: string): { stripe: string; tint: string } {
+  let h = 2166136261;
+  for (let i = 0; i < name.length; i++) h = Math.imul(h ^ name.charCodeAt(i), 16777619) >>> 0;
+  const hue = (h % 24) * 15;
+  const light = (h >>> 8) % 2 === 0 ? 52 : 64;
+  return { stripe: `hsl(${hue} 65% ${light}%)`, tint: `hsl(${hue} 65% ${light}% / 0.14)` };
+}
+
+export function packageStyle(name: string): CSSProperties {
+  const c = packageColor(name);
+  return { borderLeftWidth: 4, borderLeftColor: c.stripe, backgroundImage: `linear-gradient(${c.tint}, ${c.tint})` };
+}
+
 export const ASSET_TYPES = [
   "flow", "java", "adapter_service", "adapter_notification", "adapter_connection", "adapter_listener", "document",
   "rest_descriptor", "schema", "trigger", "other",
