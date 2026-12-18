@@ -483,3 +483,34 @@ def test_code_scan_single_package_and_incremental(tmp_path):
         engine.dispose()
 
     asyncio.run(go())
+
+
+def test_code_scan_clears_the_not_analysed_note(tmp_path):
+    import asyncio
+
+    from sqlalchemy import select
+    from test_folder_source import manifest, w
+
+    from app.database.models import Asset
+
+    root = tmp_path / "P"
+    w(root / "A" / "manifest.v3", manifest())
+    w(root / "A" / "ns" / "a" / "jsvc" / "node.ndf",
+      '<Values version="2.0"><value name="svc_type">java</value></Values>')
+
+    async def go():
+        engine, sf, iid, mgr = setup_db(tmp_path, root, analyze_code=False)
+
+        def note():
+            with sf() as s:
+                return s.scalar(select(Asset.references_error).where(Asset.qualified_name == "a:jsvc"))
+
+        sid = await mgr.start(iid, "full")
+        await mgr.wait(sid)
+        assert "not analysed" in note()  # no code search yet: an honest gap
+        sid = await mgr.start(iid, "code", "A")
+        await mgr.wait(sid)
+        assert note() is None  # searched: no longer listed as a problem
+        engine.dispose()
+
+    asyncio.run(go())

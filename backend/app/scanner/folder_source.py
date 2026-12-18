@@ -122,6 +122,16 @@ def _is_qualified(s: str) -> bool:
     return bool(s) and ":" in s and not s.startswith(":") and not s.endswith(":") and " " not in s
 
 
+# Shown on non-flow services when the code search is off. Cleared again by a code scan (see scan_service).
+NOT_ANALYSED = (
+    "service type '{svc_type}': calls made from inside its code are not analysed "
+    "(only references in its signature are known)"
+)
+NOT_ANALYSED_PREFIX = "service type '"
+NOT_ANALYSED_MARK = "calls made from inside its code are not analysed"
+LEGACY_TEXT_ONLY_MARK = "searched as text only"
+
+
 class FolderInventorySource:
     evidence_source = "local_folder"
     discovery_method = "static"  # dependencies are read from files, not reported by a server
@@ -288,14 +298,8 @@ class FolderInventorySource:
                 ra.extraction_error = str(exc)
         elif svc_type == "flow":
             problems.append("flow.xml is missing, so the calls made by this flow service are unknown")
-        if svc_type and svc_type != "flow":
-            problems.append(
-                f"service type '{svc_type}': calls made from inside its code are not analysed "
-                "(only references in its signature are known)"
-                if not self.analyze_code
-                else f"service type '{svc_type}': searched as text only; "
-                "calls built at runtime cannot be detected"
-            )
+        if svc_type and svc_type != "flow" and not self.analyze_code:
+            problems.append(NOT_ANALYSED.format(svc_type=svc_type))  # with code analysis on it IS searched
         if problems:
             ra.references_error = "; ".join(problems)
         # dependents are not stored in files: they are derived from other assets' references
