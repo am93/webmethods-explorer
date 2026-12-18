@@ -259,6 +259,13 @@ def test_api_endpoints(sf, w):
     g = c.post("/api/dependencies/graph", json={
         "instance_id": "i1", "level": "package", "seeds": ["A"], "depth": 2}).json()
     assert g["stats"]["nodes"] == len(g["nodes"]) and "truncated" in g
+    r = c.post("/api/dependencies/graph", json={
+        "instance_id": "i1", "level": "package", "seeds": ["A"], "direction": "both",
+        "expand_related": [{"anchor": "A", "package": "B", "direction": "outgoing"}]})
+    assert r.status_code == 200, r.text
+    assert any(n["kind"] == "asset" and n["related"] for n in r.json()["nodes"])
+    assert c.post("/api/dependencies/graph", json={"instance_id": "i1", "expand_related": [
+        {"anchor": "A", "package": "B", "direction": "sideways"}]}).status_code == 422
     assert c.post("/api/dependencies/graph", json={"instance_id": "zz", "seeds": []}
                   ).status_code == 404
     assert c.post("/api/dependencies/graph", json={"instance_id": "i1", "depth": 11}
@@ -293,3 +300,64 @@ def test_hide_intra_package_edges(w):
     ids = {n.id for n in hidden.nodes}
     assert aid(w, "a:other") not in ids
     assert aid(w, "b:svc") in ids and unresolved_node_id("ghost:svc") in ids  # cross-package and unresolved stay
+
+
+def _related_world(w):
+    # Ref (reference package) -> Dep: r1 invokes d1, r2 uses d1, r1 invokes d2; d3 is never used by Ref
+    for n in ("r1", "r2"):
+        w.asset("Ref", f"ref:{n}")
+    for n in ("d1", "d2", "d3"):
+        w.asset("Dep", f"dep:{n}")
+    w.asset("Other", "oth:o1")
+    w.dep("ref:r1", "dep:d1", rel="invokes")
+    w.dep("ref:r2", "dep:d1", rel="uses_document")
+    w.dep("ref:r1", "dep:d2", rel="invokes")
+    w.dep("oth:o1", "dep:d3")  # unrelated to the reference
+    w.dep("dep:d3", "ref:r2")  # Dep -> Ref (incoming for Ref)
+    w.s.commit()
+
+
+def test_related_expansion_outgoing_shows_only_related_entities_with_hover_info(w):
+    _related_world(w)
+    base = dict(level="package", seeds=["Ref"], direction="both")
+    plain = build_graph(w.s, req(**base))
+    assert {e.id for e in plain.edges} >= {"pkg:Ref->pkg:Dep:invokes"}
+    g = build_graph(w.s, req(**base, expand_related=[
+        {"anchor": "Ref", "package": "Dep", "direction": "outgoing"}]))
+    assets = {n.label: n for n in g.nodes if n.kind == "asset"}
+    assert set(assets) == {"d1", "d2"}  # d3 is not related to Ref via an outgoing edge
+    d1 = assets["d1"]
+    assert {(r.label, r.relationship_type, r.direction, r.package) for r in d1.related} == {
+        ("r1", "invokes", "used_by", "Ref"), ("r2", "uses_document", "used_by", "Ref")}
+    ids = {e.id for e in g.edges}
+    assert f"pkg:Ref->asset:{w.ids['dep:d1']}:invokes" in ids and f"pkg:Ref->asset:{w.ids['dep:d2']}:invokes" in ids
+    assert not any(i.startswith("pkg:Ref->pkg:Dep:") for i in ids)  # replaced by the entity edges
+    pk = {n.package: n for n in g.nodes if n.kind == "package"}
+    assert pk["Dep"].related_open and pk["Ref"].related_open
+    # the incoming package edge Dep -> Ref (d3 -> r2) is untouched
+    assert any(i.startswith("pkg:Dep->pkg:Ref:") for i in ids)
+
+
+def test_related_expansion_incoming(w):
+    _related_world(w)
+    g = build_graph(w.s, req(level="package", seeds=["Ref"], direction="both", expand_related=[
+        {"anchor": "Ref", "package": "Dep", "direction": "incoming"}]))
+    assets = [n for n in g.nodes if n.kind == "asset"]
+    assert [n.label for n in assets] == ["d3"]
+    assert assets[0].related[0].direction == "uses" and assets[0].related[0].label == "r2"
+    assert f"asset:{w.ids['dep:d3']}->pkg:Ref:references" in {e.id for e in g.edges}
+    assert any(e.id.startswith("pkg:Ref->pkg:Dep:") for e in g.edges)  # outgoing package edge still drawn
+
+
+def test_related_expansion_respects_hide_intra_and_removed(w):
+    _related_world(w)
+    w.s.query(Asset).filter(Asset.id == w.ids["dep:d2"]).update({"removed_at": datetime_now()})
+    w.s.commit()
+    g = build_graph(w.s, req(level="package", seeds=["Ref"], direction="both", expand_related=[
+        {"anchor": "Ref", "package": "Dep", "direction": "outgoing"}]))
+    assert {n.label for n in g.nodes if n.kind == "asset"} == {"d1"}
+
+
+def datetime_now():
+    from app.database.models import utcnow
+    return utcnow()

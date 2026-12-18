@@ -1,5 +1,5 @@
 import type {
-  GraphDirection, GraphEdge, GraphFilters, GraphNode, GraphRequest, GraphResponse,
+  GraphDirection, GraphEdge, GraphFilters, GraphNode, GraphRequest, GraphResponse, RelatedExpansion,
 } from "../api/graphTypes";
 
 export const MAX_NODES = 300;
@@ -9,6 +9,7 @@ export interface GraphState {
   nodes: Record<string, GraphNode>;
   edges: Record<string, GraphEdge>;
   expandedPackages: string[];
+  related: RelatedExpansion[];
   truncated: boolean;
   direction: GraphDirection;
   depth: number;
@@ -16,7 +17,7 @@ export interface GraphState {
 }
 
 export const initialGraphState: GraphState = {
-  nodes: {}, edges: {}, expandedPackages: [], truncated: false,
+  nodes: {}, edges: {}, expandedPackages: [], related: [], truncated: false,
   direction: "both", depth: 1, filters: {},
 };
 
@@ -26,6 +27,8 @@ export type GraphAction =
   | { type: "expandPackage"; name: string }
   | { type: "collapsePackage"; name: string }
   | { type: "setExpanded"; names: string[] }
+  | { type: "addRelated"; entries: RelatedExpansion[] }
+  | { type: "dropRelated"; drop: (e: RelatedExpansion) => boolean }
   | { type: "setDirection"; direction: GraphDirection }
   | { type: "setDepth"; depth: number }
   | { type: "setFilters"; filters: GraphFilters }
@@ -77,6 +80,15 @@ export function graphReducer(state: GraphState, a: GraphAction): GraphState {
       return collapsePackage(state, a.name);
     case "setExpanded":
       return { ...state, expandedPackages: [...new Set(a.names)] };
+    case "addRelated": {
+      const have = new Set(state.related.map(relatedKey));
+      const add = a.entries.filter((e) => !have.has(relatedKey(e)));
+      return add.length ? { ...state, related: [...state.related, ...add] } : state;
+    }
+    case "dropRelated": {
+      const next = state.related.filter((e) => !a.drop(e));
+      return next.length === state.related.length ? state : { ...state, related: next };
+    }
     case "setDirection":
       return { ...state, direction: a.direction };
     case "setDepth":
@@ -100,7 +112,7 @@ function pruneFilters(f: GraphFilters): GraphFilters {
 export function buildRequest(
   instanceId: string,
   selection: string[],
-  state: Pick<GraphState, "direction" | "depth" | "filters" | "expandedPackages">,
+  state: Pick<GraphState, "direction" | "depth" | "filters" | "expandedPackages"> & { related?: RelatedExpansion[] },
   overrides: Partial<GraphRequest> = {},
 ): GraphRequest {
   const pkgSeeds = selection.filter((s) => s.startsWith("pkg:")).map((s) => s.slice(4));
@@ -113,10 +125,52 @@ export function buildRequest(
     direction: state.direction,
     depth: state.depth,
     expand_packages: state.expandedPackages,
+    expand_related: state.related ?? [],
     filters: pruneFilters(state.filters),
     max_nodes: MAX_NODES,
     ...overrides,
   };
+}
+
+export const relatedKey = (e: RelatedExpansion) => `${e.anchor}|${e.package}|${e.direction}`;
+
+const isPkgEdge = (e: GraphEdge) => e.source.startsWith("pkg:") && e.target.startsWith("pkg:");
+
+/** Neighbour packages of `anchor` in one direction, taken from the package edges currently known. */
+export function relatedEntries(edges: GraphEdge[], anchor: string, direction: "outgoing" | "incoming"): RelatedExpansion[] {
+  const me = `pkg:${anchor}`;
+  const out = new Map<string, RelatedExpansion>();
+  for (const e of edges) {
+    if (!isPkgEdge(e)) continue;
+    const other = direction === "outgoing" ? (e.source === me ? e.target : null) : (e.target === me ? e.source : null);
+    if (!other || other === me) continue;
+    const entry: RelatedExpansion = { anchor, package: other.slice(4), direction };
+    out.set(relatedKey(entry), entry);
+  }
+  return [...out.values()];
+}
+
+/**
+ * What the ">" button opens. A reference package opens the related entities of all its neighbours; any other
+ * package opens its entities that relate to the reference packages (or, when none is adjacent, to its neighbours).
+ */
+export function relatedEntriesForToggle(edges: GraphEdge[], name: string, references: string[]): RelatedExpansion[] {
+  if (references.includes(name)) return [...relatedEntries(edges, name, "outgoing"), ...relatedEntries(edges, name, "incoming")];
+  const me = `pkg:${name}`;
+  const adjacent = new Set<string>();
+  for (const e of edges) {
+    if (!isPkgEdge(e)) continue;
+    if (e.source === me) adjacent.add(e.target.slice(4));
+    if (e.target === me) adjacent.add(e.source.slice(4));
+  }
+  const anchors = [...adjacent].filter((p) => references.includes(p));
+  const use = anchors.length ? anchors : [...adjacent];
+  const out: RelatedExpansion[] = [];
+  for (const a of use) {
+    out.push(...relatedEntries(edges, a, "outgoing").filter((x) => x.package === name));
+    out.push(...relatedEntries(edges, a, "incoming").filter((x) => x.package === name));
+  }
+  return out;
 }
 
 /** Upstream = dependents (consume the node), downstream = dependencies. Cycle-safe BFS. */

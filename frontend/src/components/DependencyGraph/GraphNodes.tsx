@@ -8,11 +8,11 @@ import type { GraphNode } from "../../api/graphTypes";
 import { ASSET_TYPE_LABEL, packageStyle } from "./graphStyle";
 
 export type Emphasis = "none" | "selected" | "upstream" | "downstream" | "dim";
-export type GraphNodeData = { node: GraphNode; emphasis: Emphasis; dir: "RIGHT" | "DOWN" } & Record<string, unknown>;
+export type GraphNodeData = { node: GraphNode; emphasis: Emphasis; dir: "RIGHT" | "DOWN"; reference?: boolean } & Record<string, unknown>;
 export type FlowNode = Node<GraphNodeData>;
 
 export interface GraphActions {
-  togglePackage: (name: string, expanded: boolean) => void;
+  togglePackage: (node: GraphNode) => void;
 }
 export const GraphActionsContext = createContext<GraphActions>({ togglePackage: () => {} });
 
@@ -52,22 +52,24 @@ export function CoverageBar({ value }: { value: number }) {
 }
 
 export const PackageNode = memo(function PackageNode({ data }: NodeProps<FlowNode>) {
-  const { node, emphasis, dir } = data;
+  const { node, emphasis, dir, reference } = data;
   const { togglePackage } = useContext(GraphActionsContext);
   const name = node.package;
+  const open = !!(node.expanded || node.related_open);
   return (
     <div data-testid="node-package" style={packageStyle(name)} className={`w-[190px] rounded-md border bg-panel px-2.5 py-2 text-xs ${RING[emphasis]}`}>
       <Handles dir={dir} />
       <div className="flex items-center gap-1.5">
         <Package size={14} className="shrink-0 text-accent" />
         <span className="truncate font-medium" title={name}>{node.label}</span>
+        {reference && <span title="Reference package: the one you added to the graph" className="shrink-0 rounded bg-accent/20 px-1 text-[9px] font-semibold uppercase tracking-wide text-accent">ref</span>}
         {node.expandable && (
           <button
-            aria-label={node.expanded ? `Collapse ${name}` : `Expand ${name}`}
+            aria-label={open ? `Collapse ${name}` : `Expand ${name}`}
             className="nodrag ml-auto rounded p-0.5 text-muted hover:bg-line hover:text-ink"
-            onClick={(e) => { e.stopPropagation(); togglePackage(name, !node.expanded); }}
+            onClick={(e) => { e.stopPropagation(); togglePackage(node); }}
           >
-            {node.expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           </button>
         )}
       </div>
@@ -76,12 +78,21 @@ export const PackageNode = memo(function PackageNode({ data }: NodeProps<FlowNod
   );
 });
 
+/** Hover text: which entities of the reference package this entity is related to. */
+export function relatedTitle(node: GraphNode): string | undefined {
+  const rel = node.related ?? [];
+  if (!rel.length) return undefined;
+  const lines = rel.map((r) => `${r.direction === "used_by" ? "used by" : "uses"} ${r.package}: ${r.qualified_name} (${r.relationship_type})`);
+  return `${node.package}: ${node.label}\n${lines.join("\n")}`;
+}
+
 export const AssetNode = memo(function AssetNode({ data }: NodeProps<FlowNode>) {
   const { node, emphasis, dir } = data;
   const Icon = assetIcon(node.asset_type);
   const err = node.extraction_status === "error" || node.extraction_status === "partial";
   return (
     <div data-testid="node-asset" data-asset-type={node.asset_type ?? "other"}
+      title={relatedTitle(node)}
       style={packageStyle(node.package)}
       className={`w-[190px] rounded-md border bg-surface px-2.5 py-1.5 text-xs ${RING[emphasis]}`}>
       <Handles dir={dir} />

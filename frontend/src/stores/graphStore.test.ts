@@ -63,3 +63,41 @@ describe("buildRequest", () => {
     expect(r).toMatchObject({ level: "entity", seeds: ["42"], depth: 3, direction: "incoming", expand_packages: ["P"] });
   });
 });
+
+describe("related-entity expansion (reference packages)", () => {
+  const pe = (source: string, target: string) => ({
+    id: `pkg:${source}->pkg:${target}:references`, source: `pkg:${source}`, target: `pkg:${target}`, relationship_type: "references",
+    confidence: "static" as const, resolution_status: "resolved" as const, discovery_methods: [], count: 2, has_error: false,
+  });
+  // Ref -> Dep, Dep -> Ref, Ref -> Other, Dep -> Other
+  const edges = [pe("Ref", "Dep"), pe("Dep", "Ref"), pe("Ref", "Other"), pe("Dep", "Other")];
+
+  it("expand outgoing/incoming of a package lists its neighbours per direction", async () => {
+    const { relatedEntries } = await import("./graphStore");
+    expect(relatedEntries(edges, "Ref", "outgoing").map((e) => e.package).sort()).toEqual(["Dep", "Other"]);
+    expect(relatedEntries(edges, "Ref", "incoming")).toEqual([{ anchor: "Ref", package: "Dep", direction: "incoming" }]);
+  });
+
+  it("'>' on a dependent package relates it to the reference only, in both directions", async () => {
+    const { relatedEntriesForToggle } = await import("./graphStore");
+    expect(relatedEntriesForToggle(edges, "Dep", ["Ref"]).map((e) => `${e.anchor}>${e.package}:${e.direction}`).sort())
+      .toEqual(["Ref>Dep:incoming", "Ref>Dep:outgoing"]);
+  });
+
+  it("'>' on a reference opens all neighbours; without an adjacent reference it falls back to neighbours", async () => {
+    const { relatedEntriesForToggle } = await import("./graphStore");
+    expect(relatedEntriesForToggle(edges, "Ref", ["Ref"]).length).toBe(3);
+    const far = [pe("Dep", "Far")];
+    expect(relatedEntriesForToggle(far, "Far", ["Ref"])).toEqual([{ anchor: "Dep", package: "Far", direction: "outgoing" }]);
+  });
+
+  it("reducer adds without duplicates, drops by predicate, and the request carries expand_related", () => {
+    const e = { anchor: "Ref", package: "Dep", direction: "outgoing" as const };
+    let s = graphReducer(initialGraphState, { type: "addRelated", entries: [e] });
+    s = graphReducer(s, { type: "addRelated", entries: [e] });
+    expect(s.related).toEqual([e]);
+    expect(buildRequest("i", ["pkg:Ref"], s).expand_related).toEqual([e]);
+    s = graphReducer(s, { type: "dropRelated", drop: (x) => x.package === "Dep" });
+    expect(s.related).toEqual([]);
+  });
+});
