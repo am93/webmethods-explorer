@@ -47,6 +47,8 @@ from app.scanner.inventory_source import (
 MAX_FILE_BYTES = 50 * 1024 * 1024
 NODE_FILE, FLOW_FILE, FOLDER_FILE, MANIFEST = "node.ndf", "flow.xml", "node.idf", "manifest.v3"
 _DTD_RE = re.compile(rb"<!\s*(doctype|entity)", re.IGNORECASE)
+_TYPE_VALUE_RE = re.compile(r"[A-Za-z0-9_ .-]{1,30}")
+_DTD_TEXT_RE = re.compile(r"<!\s*(doctype|entity)", re.IGNORECASE)
 SERVICE_ATTRS = ("SERVICE",)  # INVOKE and MAPINVOKE both use this attribute
 
 
@@ -54,7 +56,23 @@ class FolderParseError(Exception):
     pass
 
 
+def _has_dtd(data: bytes) -> bool:
+    if _DTD_RE.search(data):
+        return True
+    # UTF-16/32 files are not ASCII-compatible: look at the decoded text as well
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff") or b"\x00" in data[:64]:
+        for enc in ("utf-16", "utf-32"):
+            try:
+                if _DTD_TEXT_RE.search(data.decode(enc, errors="ignore")):
+                    return True
+            except (UnicodeError, LookupError):
+                continue
+    return False
+
+
 def _read_xml(path: Path) -> ET.Element:
+    if path.is_symlink():  # never follow links out of the package (could read arbitrary files)
+        raise FolderParseError(f"{path.name}: symbolic links are not followed")
     try:
         if path.stat().st_size > MAX_FILE_BYTES:
             mb = MAX_FILE_BYTES // (1024 * 1024)
@@ -62,7 +80,7 @@ def _read_xml(path: Path) -> ET.Element:
         data = path.read_bytes()
     except OSError as exc:
         raise FolderParseError(f"{path.name}: cannot read ({type(exc).__name__})") from None
-    if _DTD_RE.search(data):  # no DTD / entity expansion (XXE, billion laughs) in anything we parse
+    if _has_dtd(data):  # no DTD / entity expansion (XXE, billion laughs) in anything we parse
         raise FolderParseError(f"{path.name}: DOCTYPE/ENTITY declarations are not accepted")
     try:
         return ET.fromstring(data)
@@ -92,6 +110,8 @@ def _yes_no(v: str | None) -> bool | None:
 
 
 def _file_digest(path: Path) -> str | None:
+    if path.is_symlink():
+        return None
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError:
@@ -183,9 +203,16 @@ class FolderInventorySource:
         ns_root = pkg_dir / "ns"
         warnings: list[str] = []
         assets: list[RawAsset] = []
+        if ns_root.is_symlink():
+            raise SourceError(f"{package}: 'ns' is a symbolic link; links are not followed", retryable=False)
         if not ns_root.is_dir():
             return assets, [f"{package}: no 'ns' directory (package without assets?)"]
-        for dirpath, dirnames, filenames in os.walk(ns_root, followlinks=False):
+        walk_errors: list[str] = []
+
+        def on_error(exc: OSError) -> None:
+            walk_errors.append(f"{exc.filename or '?'}: {type(exc).__name__}")
+
+        for dirpath, dirnames, filenames in os.walk(ns_root, followlinks=False, onerror=on_error):
             dirnames.sort()
             if NODE_FILE not in filenames:
                 continue  # a folder (node.idf) or an empty directory
@@ -195,6 +222,12 @@ class FolderInventorySource:
                 continue
             qn = (".".join(parts[:-1]) + ":" if len(parts) > 1 else "") + parts[-1]
             assets.append(self._read_asset(qn, d, FLOW_FILE in filenames, parts))
+        if walk_errors:
+            # An incomplete listing must never look complete: fail the package (the scan becomes
+            # partial and nothing is marked removed).
+            extra = f" (+{len(walk_errors) - 3} more)" if len(walk_errors) > 3 else ""
+            shown = "; ".join(walk_errors[:3]) + extra
+            raise SourceError(f"{package}: could not read part of the folder: {shown}", retryable=False)
         return assets, warnings
 
     def _read_asset(self, qn: str, d: Path, has_flow: bool, parts: tuple[str, ...]) -> RawAsset:
@@ -278,6 +311,14 @@ def survey(root: str | Path, max_files: int = 200_000) -> dict[str, Any]:
     if not r.is_dir():
         return out
     known = (NODE_FILE, FLOW_FILE, FOLDER_FILE, MANIFEST)
+    known_ext = {".xml", ".idf", ".ndf", ".v3", ".bak", ".java", ".class", ".jar", ".txt", ".properties",
+                 ".cnf", ".json", ".xsd", ".wsdl", ".xsl", ".xslt", ".dtd", ".yaml", ".yml", ".md", ".html"}
+
+    def tame(v: str | None) -> str:
+        """Values are echoed only when they look like enum-like type names (never free text from files)."""
+        if v is None or v == "":
+            return "(none)"
+        return v if _TYPE_VALUE_RE.fullmatch(v) else "(other)"
     files: Counter[str] = Counter()
     counts: Counter[str] = Counter()
     node_types: Counter[str] = Counter()
@@ -298,12 +339,12 @@ def survey(root: str | Path, max_files: int = 200_000) -> dict[str, Any]:
         elif f == NODE_FILE:
             el = _read_xml(p)
             v = _top_values(el)
-            node_types[v.get("node_type") or "(none)"] += 1
-            node_subtypes[v.get("node_subtype") or "(none)"] += 1
+            node_types[tame(v.get("node_type"))] += 1
+            node_subtypes[tame(v.get("node_subtype"))] += 1
             if "svc_type" in v:
-                svc_types[v["svc_type"] or "(empty)"] += 1
-                svc_subtypes[v.get("svc_subtype") or "(none)"] += 1
-            value_names.update(x.get("name", "") for x in el.iter("value") if x.get("name"))
+                svc_types[tame(v["svc_type"])] += 1
+                svc_subtypes[tame(v.get("svc_subtype"))] += 1
+            value_names.update(tame(x.get("name")) for x in el.iter("value") if x.get("name"))
             counts["node_ndf_rec_ref"] += sum(1 for _ in _iter_values(el, "rec_ref"))
         elif f == FLOW_FILE:
             el = _read_xml(p)
@@ -321,7 +362,13 @@ def survey(root: str | Path, max_files: int = 200_000) -> dict[str, Any]:
                 out["truncated_at_files"] = max_files
                 break
             ext = os.path.splitext(f)[1].lower()
-            files[f if f in known else ("*" + ext if ext else "(no extension)")] += 1
+            if f in known:
+                label = f
+            elif not ext:
+                label = "(no extension)"
+            else:
+                label = "*" + ext if ext in known_ext else "(other)"
+            files[label] += 1
             try:
                 visit(Path(dirpath) / f)
             except FolderParseError as exc:

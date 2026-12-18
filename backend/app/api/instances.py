@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Response
 from sqlalchemy.exc import IntegrityError
@@ -72,12 +73,21 @@ def list_instances(s: SessionDep):
     return [_out(i) for i in repo.list_instances(s)]
 
 
+def _check_folder(body: InstanceIn) -> None:
+    cfg = body.scan_config or {}
+    if cfg.get("source") == "folder":
+        path = Path(str(cfg.get("folder_path") or "")).expanduser()
+        if not path.is_absolute() or not path.is_dir():
+            raise HTTPException(422, f"Folder not found or not a directory (use an absolute path): {path}")
+
+
 @router.post("", response_model=InstanceOut, status_code=201)
 def create_instance(
     body: InstanceIn,
     s: SessionDep,
     store: CredentialStoreDep,
 ):
+    _check_folder(body)
     if repo.instance_name_taken(s, body.name):
         raise HTTPException(409, "An instance with this name already exists")
     inst = IntegrationServerInstance()
@@ -108,6 +118,7 @@ def update_instance(
     store: CredentialStoreDep,
 ):
     inst = _require(s, iid)
+    _check_folder(body)
     if repo.instance_name_taken(s, body.name, exclude_id=iid):
         raise HTTPException(409, "An instance with this name already exists")
     _apply(inst, body)

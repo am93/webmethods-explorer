@@ -212,9 +212,16 @@ def test_folder_instance_api_validation_test_and_survey(client, packages):
     assert t["ok"] is True and "2 packages found" in t["steps"][0]["detail"]
     d = client.post(f"/api/instances/{iid}/diagnostics").json()
     assert d["kind"] == "folder_survey" and d["survey"]["counts"]["packages"] == 2
-    bad = client.post("/api/instances", json={**base, "name": "Bad",
-                      "scan_config": {"source": "folder", "folder_path": str(packages / "missing")}}).json()
-    t2 = client.post(f"/api/instances/{bad['id']}/test").json()
+    # a missing folder is refused when saving (create and update)
+    r = client.post("/api/instances", json={**base, "name": "Bad",
+                    "scan_config": {"source": "folder", "folder_path": str(packages / "missing")}})
+    assert r.status_code == 422 and "not found" in r.json()["detail"]
+    r = client.put(f"/api/instances/{iid}", json={**base, "scan_config": {"source": "folder", "folder_path": "relative/x"}})
+    assert r.status_code == 422
+    # the folder can disappear later: the connection test reports it
+    import shutil
+    shutil.rmtree(packages)
+    t2 = client.post(f"/api/instances/{iid}/test").json()
     assert t2["ok"] is False and "does not exist" in t2["steps"][0]["detail"]
 
 
