@@ -76,3 +76,25 @@ test("package scan indicator is exposed", async () => {
   await screen.findByRole("treeitem", { name: /OrderPkg/ });
   await waitFor(() => expect(screen.getByRole("img", { name: "Never scanned" })).toBeInTheDocument());
 });
+
+test("clicking a package shows its details in the right pane (store) and expands it", async () => {
+  renderBrowser();
+  fireEvent.click(await screen.findByRole("treeitem", { name: /CommonPkg/ }));
+  expect(selectionStore.getState().activePackage).toBe("CommonPkg");
+  expect(selectionStore.getState().activeAssetId).toBeNull();
+  await screen.findByText("common");
+  // selecting an asset afterwards replaces the package view
+  selectionStore.focusAsset("OrderPkg/rootService");
+  expect(selectionStore.getState().activePackage).toBeNull();
+});
+
+test("scrolling is not forced back to the clicked row", async () => {
+  renderBrowser();
+  const tree = await screen.findByRole("tree");
+  fireEvent.click(await screen.findByRole("treeitem", { name: /OrderPkg/ })); // focuses + expands
+  await screen.findByText("orders");
+  tree.scrollTop = 120; // user scrolls away from the focused row
+  fireEvent.scroll(tree);
+  fireEvent.scroll(tree);
+  expect(tree.scrollTop).toBe(120); // used to snap back to the focused row on every render
+});

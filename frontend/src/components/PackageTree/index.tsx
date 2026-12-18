@@ -4,7 +4,7 @@ import { ChevronRight, Copy, Eye, Folder, FolderOpen, Layers, Loader2, Package, 
 import { inventoryApi } from "../../api/inventoryApi";
 import type { AssetOut } from "../../api/inventoryTypes";
 import { inventoryKeys, useInstances, usePackages } from "../../hooks/useInventory";
-import { MAX_NODES } from "../../stores/graphStore";
+import { addPackageToGraph } from "./addPackage";
 import { selectionStore, useSelection } from "../../stores/selectionStore";
 import { SearchControls, SearchResults } from "../Search";
 import { emptySearch, useDebouncedValue, type SearchState } from "../Search/searchState";
@@ -93,6 +93,7 @@ function PackageTree({ instanceId }: { instanceId: string }) {
       handled = r.nonce;
       const chain = revealChain(r.packageName, r.namespacePath, r.assetType, r.assetId, groupRef.current);
       setExpanded((cur) => ({ ...cur, ...chain.expand }));
+      revealFocus.current = true;
       setFocusedId(chain.assetRowId);
       selectionStore.focusAsset(r.assetId);
     };
@@ -101,17 +102,21 @@ function PackageTree({ instanceId }: { instanceId: string }) {
     return () => void unsubscribe();
   }, []);
 
-  // Keep focused row in view (keyboard nav / reveal).
+  // Scroll the focused row into view ONLY after keyboard navigation or a reveal request. It must not
+  // run on every render: that snapped the list back to the clicked row whenever the user scrolled away
+  // (jerky scrolling, and a package that was expanded could not be scrolled past).
+  const revealFocus = useRef(false);
   useEffect(() => {
     const el = scroller.current;
-    if (!el || !focusedId) return;
+    if (!revealFocus.current || !el || !focusedId) return;
     const idx = rows.findIndex((r) => r.id === focusedId);
-    if (idx < 0) return;
+    if (idx < 0) return; // row not rendered yet (children still loading): retry when rows change
+    revealFocus.current = false;
     const top = idx * ROW_HEIGHT;
     const h = el.clientHeight || FALLBACK_VIEWPORT;
     if (top < el.scrollTop) el.scrollTop = top;
     else if (top + ROW_HEIGHT > el.scrollTop + h) el.scrollTop = top + ROW_HEIGHT - h;
-  });
+  }, [focusedId, rows.length]);
 
   useEffect(() => {
     if (!menu) return;
@@ -135,7 +140,10 @@ function PackageTree({ instanceId }: { instanceId: string }) {
   const activate = (row: Row, e: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => {
     setFocusedId(row.id);
     if (row.kind === "asset") selectAsset(row, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey });
-    else toggle(row);
+    else {
+      if (row.kind === "package") selectionStore.setActivePackage(row.pkg);
+      toggle(row);
+    }
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -143,6 +151,7 @@ function PackageTree({ instanceId }: { instanceId: string }) {
     const cur = rows[focusIndex];
     const move = (i: number) => {
       const row = rows[Math.min(rows.length - 1, Math.max(0, i))];
+      revealFocus.current = true;
       setFocusedId(row.id);
       if (e.shiftKey && row.kind === "asset") selectAsset(row, { ctrl: false, shift: true });
     };
@@ -186,13 +195,11 @@ function PackageTree({ instanceId }: { instanceId: string }) {
   };
   const addWholePackage = async (pkg: string) => {
     setMenu(null);
-    const page = await inventoryApi.packageAssets(instanceId, pkg, MAX_NODES);
-    selectionStore.requestAddToGraph(page.items.map((a) => a.id));
-    setNotice(
-      page.total > page.items.length
-        ? `${pkg}: added the first ${page.items.length} of ${page.total} assets (graph limit is ${MAX_NODES}). Use search or the tree to add the rest.`
-        : `${pkg}: added ${page.items.length} assets to the graph.`,
-    );
+    try {
+      setNotice(await addPackageToGraph(instanceId, pkg));
+    } catch (e) {
+      setNotice(`${pkg}: could not add - ${(e as Error).message}`);
+    }
   };
   const onContextMenu = (e: MouseEvent, row: Row) => {
     if (row.kind === "package") {
