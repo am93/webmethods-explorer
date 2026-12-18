@@ -36,6 +36,10 @@ export default function Legend({ packages = [] }: { packages?: string[] }) {
           </ul>
         </>
       )}
+      <div className="mt-2 flex items-center gap-2 border-t border-line pt-1 text-muted" data-structure="member">
+        <svg width="30" height="6" aria-hidden><line x1="0" y1="3" x2="30" y2="3" stroke="#8b95a5" strokeWidth="1.2" strokeDasharray="2 4" /></svg>
+        <span>Package contains entity</span>
+      </div>
       <div className="mt-2 border-t border-line pt-1 text-muted">Direction: consumer to dependency</div>
     </div>
   );

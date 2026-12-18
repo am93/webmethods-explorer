@@ -78,6 +78,17 @@ function Inner({ selection, onSelectNode, instanceId, mock }: DependencyGraphPro
     const touched = selectedIds.length > 0 && (
       (selectedIds.includes(e.source) || hl.upstream.has(e.source)) && (selectedIds.includes(e.target) || hl.upstream.has(e.target)) ||
       (selectedIds.includes(e.source) || hl.downstream.has(e.source)) && (selectedIds.includes(e.target) || hl.downstream.has(e.target)));
+    if (e.synthetic) {
+      const member = e.synthetic === "member";
+      return {
+        id: e.id, source: e.source, target: e.target, type: member ? "smoothstep" : "default",
+        selectable: false, focusable: false,
+        markerEnd: member ? undefined : { type: MarkerType.ArrowClosed, color: "#8b95a5", width: 12, height: 12 },
+        style: { stroke: "#8b95a5", strokeWidth: member ? 1.1 : 1.6, strokeDasharray: member ? "2 4" : undefined,
+                 opacity: selectedIds.length > 0 && !touched ? 0.2 : member ? 0.8 : 1 },
+        data: { evidence: "structure" },
+      };
+    }
     const color = EVIDENCE_META[evidenceOf(e)].color;
     return {
       id: e.id, source: e.source, target: e.target, type: "default",
