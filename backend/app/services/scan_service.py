@@ -547,6 +547,7 @@ class _Run:
     cancel: asyncio.Event = field(default_factory=asyncio.Event)
     db_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     write_lock: threading.Lock = field(default_factory=threading.Lock)  # serialises scan-row writes (threads)
+    persist_failures: int = 0
     closed: bool = False  # set by the final write: later progress writes are dropped
     counters: Counters = field(default_factory=Counters)
     task: asyncio.Task | None = None
@@ -787,7 +788,11 @@ class ScanManager:
     async def _persist_activity(self, run: _Run) -> None:
         try:
             await self._persist_state(run)
-        except Exception:  # noqa: BLE001 - progress reporting must never fail a scan
+        except Exception as exc:  # noqa: BLE001 - progress reporting must never fail a scan
+            run.persist_failures += 1
+            if run.persist_failures in (1, 10) or run.persist_failures % 100 == 0:
+                log.warning("scan %s: could not save progress (%s, failure #%d)", run.scan_id,
+                            type(exc).__name__, run.persist_failures)
             log.debug("could not persist scan activity", exc_info=True)
 
     async def _persist_state(self, run: _Run) -> None:
@@ -803,7 +808,9 @@ class ScanManager:
             async with source:
                 run.phase = "listing"
                 await self._persist_activity(run)
+                log.info("scan %s (%s): listing packages", run.scan_id, run.kind)
                 packages = await guard(source.list_packages, "list_packages")
+                log.info("scan %s: %d packages listed", run.scan_id, len(packages))
                 listed_all = {p.name for p in packages}
                 listing_warnings = list(getattr(source, "drain_warnings", lambda: [])())
                 if listing_warnings:  # not tied to the first package scanned

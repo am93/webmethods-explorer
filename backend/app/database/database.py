@@ -21,6 +21,7 @@ def create_db_engine(db_file: Path) -> Engine:
         cur.execute("PRAGMA foreign_keys=ON")
         cur.execute("PRAGMA journal_mode=WAL")
         cur.execute("PRAGMA synchronous=NORMAL")
+        cur.execute("PRAGMA busy_timeout=30000")  # wait for a competing writer instead of failing after 5 s
         cur.close()
 
     return engine
