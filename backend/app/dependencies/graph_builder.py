@@ -133,6 +133,21 @@ def _unres_node(ref: str | None) -> GraphNode:
     )
 
 
+def unresolved_group(ref: str | None) -> str:
+    """Package-level view: unresolved references are grouped by the first part of the name
+    (``pub.string:concat`` -> ``pub``) so hundreds of built-in calls do not become hundreds of boxes."""
+    head = (ref or "").split(":", 1)[0].split(".", 1)[0].strip()
+    return head or "(unknown)"
+
+
+def _unres_group_node(ref: str | None) -> GraphNode:
+    g = unresolved_group(ref)
+    return GraphNode(
+        id=unresolved_node_id(f"group:{g}"), kind="unresolved", label=f"{g}.* (unresolved)",
+        extraction_status=None,
+    )
+
+
 # --------------------------------------------------------------------- entity
 
 
@@ -346,7 +361,7 @@ def build_package_graph(session: Session, req: GraphRequest) -> GraphResponse:
         if src not in visited or (tgt is not None and tgt not in visited):
             continue
         if tgt is None:
-            n = _unres_node(ref)
+            n = _unres_group_node(ref)
             if not acc.add_node(n):
                 continue
             tnode = n.id

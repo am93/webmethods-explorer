@@ -265,3 +265,19 @@ def test_api_endpoints(sf, w):
                   ).status_code == 422
     r = c.post("/api/dependencies/impact", json={"asset_ids": [w.ids["c:svc"]]}).json()
     assert r["levels"][0]["depth"] == 1 and r["assets"][0]["id"] == w.ids["b:svc"]
+
+
+def test_package_level_groups_unresolved_references(w):
+    """Many distinct unresolved targets under one name prefix become ONE box with a summed edge count."""
+    for i in range(5):
+        w.dep("a:svc", f"pub.string:fn{i}", conf="unresolved", method="static", status="unresolved")
+    w.dep("a:svc", "wm.tools:x", conf="unresolved", method="static", status="unresolved")
+    g = build_graph(w.s, req(level="package", seeds=["A"], depth=1))
+    un = {n.label: n for n in g.nodes if n.kind == "unresolved"}
+    assert {"pub.* (unresolved)", "wm.* (unresolved)", "ghost.* (unresolved)"} <= set(un)
+    assert sum(1 for n in g.nodes if n.label == "pub.* (unresolved)") == 1
+    pub_edges = [e for e in g.edges if e.target == un["pub.* (unresolved)"].id]
+    assert sum(e.count for e in pub_edges) == 5
+    # entity level is unchanged: one node per distinct unresolved target
+    ge = build_graph(w.s, req(seeds=[w.ids["a:svc"]]))
+    assert sum(1 for n in ge.nodes if n.kind == "unresolved") >= 6

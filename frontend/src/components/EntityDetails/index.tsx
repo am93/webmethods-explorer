@@ -151,23 +151,11 @@ function PackageDetails({ name }: { name: string }) {
   const instanceId = useSelection((st) => st.instanceId);
   const { data, isLoading, error } = usePackages(instanceId);
   const [msg, setMsg] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   if (isLoading) return <div className="p-4 text-xs text-muted">Loading…</div>;
   if (error) return <div className="p-3"><ErrorBanner title="Could not load packages" message={(error as Error).message} /></div>;
   const pkg = data?.items.find((p) => p.name === name);
   if (!pkg) return <div className="p-4 text-sm text-muted">Package {name} is not in the inventory.</div>;
   const cov = pkg.coverage;
-  const add = async () => {
-    if (!instanceId) return;
-    setBusy(true);
-    try {
-      setMsg(await addPackageToGraph(instanceId, pkg.name));
-    } catch (e) {
-      setMsg(`Could not add: ${(e as Error).message}`);
-    } finally {
-      setBusy(false);
-    }
-  };
   return (
     <div className="space-y-3 p-3 text-sm" aria-label="Package details">
       <div className="flex items-center gap-2">
@@ -190,8 +178,8 @@ function PackageDetails({ name }: { name: string }) {
         {pkg.description && <Field label="Description">{pkg.description}</Field>}
       </dl>
       <div>
-        <button className="rounded border border-line px-2 py-1 text-xs hover:bg-line disabled:opacity-50" disabled={busy || pkg.asset_count === 0} onClick={() => void add()}>
-          Add whole package to graph
+        <button className="rounded border border-line px-2 py-1 text-xs hover:bg-line disabled:opacity-50" onClick={() => setMsg(addPackageToGraph(pkg.name))}>
+          Add package to graph
         </button>
         {msg && <div role="status" className="mt-2 text-xs text-muted">{msg}</div>}
       </div>

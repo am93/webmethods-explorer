@@ -193,13 +193,9 @@ function PackageTree({ instanceId }: { instanceId: string }) {
     }
     setMenu({ x, y, assetIds: ids });
   };
-  const addWholePackage = async (pkg: string) => {
+  const addWholePackage = (pkg: string) => {
     setMenu(null);
-    try {
-      setNotice(await addPackageToGraph(instanceId, pkg));
-    } catch (e) {
-      setNotice(`${pkg}: could not add - ${(e as Error).message}`);
-    }
+    setNotice(addPackageToGraph(pkg));
   };
   const onContextMenu = (e: MouseEvent, row: Row) => {
     if (row.kind === "package") {
@@ -305,7 +301,7 @@ function PackageTree({ instanceId }: { instanceId: string }) {
           className="z-30 min-w-44 rounded-md border border-line bg-panel py-1 text-sm shadow-xl"
         >
           {menu.pkg && (
-            <MenuItem icon={<Plus size={13} />} label="Add whole package to graph" onSelect={() => void addWholePackage(menu.pkg!)} />
+            <MenuItem icon={<Plus size={13} />} label="Add package to graph" onSelect={() => addWholePackage(menu.pkg!)} />
           )}
           {!menu.pkg && <MenuItem icon={<Plus size={13} />} label={menu.assetIds.length > 1 ? `Add ${menu.assetIds.length} to graph` : "Add to graph"} onSelect={() => selectionStore.requestAddToGraph(menu.assetIds)} />}
           {!menu.pkg && <MenuItem icon={<Eye size={13} />} label="Show details" onSelect={() => selectionStore.setActive(menu.assetIds[menu.assetIds.length - 1])} />}

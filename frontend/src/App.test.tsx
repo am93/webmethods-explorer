@@ -1,7 +1,8 @@
-import { render, screen, fireEvent } from "@testing-library/react";
+import { act, render, screen, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { vi } from "vitest";
 import App from "./App";
+import { selectionStore } from "./stores/selectionStore";
 
 test("renders three panes and About shows version", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ version: "9.9.9", build_date: "d", git_commit: "abc" }))));
@@ -15,4 +16,18 @@ test("renders three panes and About shows version", async () => {
   expect(screen.getByText("Details")).toBeInTheDocument();
   fireEvent.click(screen.getByLabelText("About"));
   expect(await screen.findByText("9.9.9")).toBeInTheDocument();
+});
+
+test("adding a package selects the package view and counts it; adding assets switches to the asset view", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ items: [], total: 0, limit: 1, offset: 0 }))));
+  render(<QueryClientProvider client={new QueryClient()}><App /></QueryClientProvider>);
+  const tabs = () => ({ pkg: screen.getByRole("tab", { name: /By package/ }), asset: screen.getByRole("tab", { name: /By asset/ }) });
+  expect(screen.getByText(/Add package to graph/)).toBeInTheDocument(); // empty-state hint
+  act(() => selectionStore.requestAddToGraph(["pkg:Acme"]));
+  expect(tabs().pkg).toHaveAttribute("aria-selected", "true");
+  expect(tabs().pkg).toHaveTextContent("1");
+  act(() => selectionStore.requestAddToGraph(["asset-1"]));
+  expect(tabs().asset).toHaveAttribute("aria-selected", "true");
+  fireEvent.click(tabs().pkg);
+  expect(tabs().pkg).toHaveAttribute("aria-selected", "true");
 });
