@@ -96,6 +96,7 @@ def analyse_package(
     for dirpath, dirnames, filenames in os.walk(pkg_dir, followlinks=False):
         if Path(dirpath) == pkg_dir and "ns" in dirnames:
             dirnames.remove("ns")
+        dirnames[:] = [d for d in dirnames if d not in (".git", "node_modules")]
         for f in filenames:
             if not f.lower().endswith(".java"):
                 continue

@@ -408,31 +408,42 @@ def _reresolve_unresolved(s: Session, instance_id: str, scan_id: str) -> None:
             s.delete(d)
 
 
-def _code_analysis(sf, instance_id: str, scan_id: str, source, package_names: list[str]) -> tuple[int, list[str]]:
-    """Optional text search of Java sources and non-flow node files for names of known assets."""
+def _code_analysis(
+    sf, instance_id: str, scan_id: str, source, package_names: list[str], run: _Run | None = None
+) -> tuple[int, list[str]]:
+    """Optional text search of Java sources and non-flow node files for names of known assets.
+
+    The slow part (reading files) runs with NO open database transaction, so progress updates and
+    other requests are never blocked; the results are written in one short transaction at the end.
+    """
     from app.scanner.asset_types import REGISTRY as REG
     from app.scanner.code_analysis import EVIDENCE_SOURCE, CodeAsset, analyse_package
 
     structural = {REG.normalize("flow"), REG.normalize("record")}
     refs: list[RawRef] = []
     warnings: list[str] = []
-    with sf() as s, s.begin():
+    package_assets: dict[str, list[CodeAsset]] = {}
+    with sf() as s:  # short read-only session
         known = set(s.scalars(select(Asset.qualified_name).where(
             Asset.instance_id == instance_id, Asset.removed_at.is_(None))))
-        s.execute(delete(Dependency).where(
-            Dependency.instance_id == instance_id, Dependency.evidence_source == EVIDENCE_SOURCE,
-            Dependency.source_package.in_(package_names)))
         for pkg in package_names:
-            pkg_dir = source.package_dir(pkg)
-            if pkg_dir is None:
-                continue
             rows = s.execute(select(Asset.qualified_name, Asset.asset_type, Asset.namespace_path, Asset.name,
                                     Asset.extraction_status)
                              .where(Asset.instance_id == instance_id, Asset.package_name == pkg,
                                     Asset.removed_at.is_(None))).all()
-            assets = [CodeAsset(qn, typ, nsp or "", name, typ in structural or st == "error")
-                      for qn, typ, nsp, name, st in rows]
-            found, warns = analyse_package(pkg_dir, assets, known)
+            package_assets[pkg] = [CodeAsset(qn, typ, nsp or "", name, typ in structural or st == "error")
+                                   for qn, typ, nsp, name, st in rows]
+    if run is not None:
+        run.packages_total, run.packages_done = len(package_names), 0
+    for n, pkg in enumerate(package_names, 1):
+        if run is not None:
+            if run.cancel.is_set():
+                return 0, warnings  # cancelled: keep the previous results, write nothing
+            run.current_package = pkg
+            run.activity, run.activity_since = f"searching code in {pkg}", time.monotonic()
+        pkg_dir = source.package_dir(pkg)
+        if pkg_dir is not None:
+            found, warns = analyse_package(pkg_dir, package_assets.get(pkg, []), known)
             warnings.extend(warns)
             for r in found:
                 refs.append(RawRef(
@@ -441,6 +452,14 @@ def _code_analysis(sf, instance_id: str, scan_id: str, source, package_names: li
                     discovery_method="inferred", confidence="inferred", evidence_source=EVIDENCE_SOURCE,
                     evidence={"file": r.file, "line": r.line},
                 ))
+        if run is not None:
+            run.packages_done = n
+    if run is not None:
+        run.activity = None
+    with sf() as s, s.begin():  # short write transaction
+        s.execute(delete(Dependency).where(
+            Dependency.instance_id == instance_id, Dependency.evidence_source == EVIDENCE_SOURCE,
+            Dependency.source_package.in_(package_names)))
         result = resolve_references(s, instance_id, refs)
         inserted = store_dependencies(s, instance_id, [d for d in result.dependencies if d.target_asset_id],
                                       scan_id=scan_id)
@@ -854,9 +873,10 @@ class ScanManager:
 
         if not run.cancel.is_set() and getattr(source, "analyze_code", False) and (run.successes or run.kind == "code"):
             run.phase = "code analysis"
+            await self._persist_activity(run)
             try:
                 found, warns = await self._db(
-                    _code_analysis, self.sf, iid, run.scan_id, source, sorted(names)
+                    _code_analysis, self.sf, iid, run.scan_id, source, sorted(names), run
                 )
                 run.counters.dependencies_discovered += found
                 if warns:
