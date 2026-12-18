@@ -263,3 +263,37 @@ async def test_code_only_scan_adds_inferred_edges_without_rereading_or_removing(
         deps = list(s.scalars(select(Dependency).where(Dependency.discovery_method == "inferred")))
     assert len(deps) == 1 and deps[0].relationship_type == "references"
     engine.dispose()
+
+
+async def test_code_scan_holds_no_database_write_lock_while_reading_files(tmp_path, monkeypatch):
+    """Progress/heartbeat writes must be possible while the file search runs (it used to block them)."""
+    import sqlite3
+
+    from app.scanner import code_analysis
+
+    root = tmp_path / "P"
+    mkpkg(root, "Core", {"util.log:write": []})
+    w(root / "App/manifest.v3", manifest())
+    w(root / "App/ns/app/trg/node.ndf",
+      '<Values version="2.0"><value name="node_type">trigger</value><value name="svc">util.log:write</value></Values>')
+    engine, sf, iid, mgr = setup_db(tmp_path, root)
+    await run(mgr, sf, iid)
+    probe: list[str] = []
+    real = code_analysis.analyse_package
+
+    def spy(*a, **k):
+        try:  # a second connection must be able to write while the analysis reads files
+            c = sqlite3.connect(tmp_path / "t.db", timeout=0.2)
+            c.execute("UPDATE scan SET target_package = target_package")
+            c.commit()
+            c.close()
+            probe.append("writable")
+        except sqlite3.OperationalError:
+            probe.append("locked")
+        return real(*a, **k)
+
+    monkeypatch.setattr(code_analysis, "analyse_package", spy)
+    scan = await run(mgr, sf, iid, "code")
+    assert scan.status == "succeeded"
+    assert probe and set(probe) == {"writable"}
+    engine.dispose()
