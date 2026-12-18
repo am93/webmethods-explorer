@@ -410,6 +410,23 @@ def _reresolve_unresolved(s: Session, instance_id: str, scan_id: str) -> None:
             s.delete(d)
 
 
+def _clear_not_analysed(s: Session, instance_id: str, packages: list[str], structural: set[str]) -> None:
+    """The code search covered these packages: drop the 'calls made from inside its code are not analysed' note
+    (kept: any other problem text of the asset)."""
+    from app.scanner.folder_source import LEGACY_TEXT_ONLY_MARK, NOT_ANALYSED_MARK, NOT_ANALYSED_PREFIX
+
+    for chunk in _chunks(packages):
+        rows = s.execute(select(Asset).where(
+            Asset.instance_id == instance_id, Asset.package_name.in_(chunk), Asset.removed_at.is_(None),
+            Asset.references_error.is_not(None), Asset.asset_type.not_in(structural))).scalars()
+        for a in rows:
+            keep = [p for p in (a.references_error or "").split("; ")
+                    if not (p.startswith(NOT_ANALYSED_PREFIX) and (NOT_ANALYSED_MARK in p or LEGACY_TEXT_ONLY_MARK in p))]
+            new = "; ".join(keep) or None
+            if new != a.references_error:
+                a.references_error = new
+
+
 def _code_analysis(
     sf, instance_id: str, scan_id: str, source, package_names: list[str], run: _Run | None = None,
     incremental: bool = False,
@@ -478,6 +495,7 @@ def _code_analysis(
         s.execute(delete(Dependency).where(
             Dependency.instance_id == instance_id, Dependency.evidence_source == EVIDENCE_SOURCE,
             Dependency.source_package.in_(analysed)))
+        _clear_not_analysed(s, instance_id, analysed, structural)
         for pname, fp in fingerprints.items():  # remember what was searched, for incremental code scans
             pk = s.scalar(select(Package).where(Package.instance_id == instance_id, Package.name == pname))
             if pk is not None:

@@ -59,3 +59,7 @@ strings as text, but names stored in another encoding are not found. Check a con
 chosen one (the package selected in the tree is preselected), **Incremental** only packages whose Java files or
 searched `node.ndf` files (path, size, modification time) changed since their last code scan, or when the set of
 known asset names changed (a new asset can be referenced by old code). The fingerprint is kept in the package row.
+
+Assets the code search covered are no longer listed as problems: the note "calls made from inside its code are not
+analysed" is removed from them by the code scan (and never added by a scan that has code analysis on). Without a
+code search the note stays, because the gap is real.
