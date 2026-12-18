@@ -431,7 +431,7 @@ def _code_analysis(
                                     Asset.extraction_status)
                              .where(Asset.instance_id == instance_id, Asset.package_name == pkg,
                                     Asset.removed_at.is_(None))).all()
-            package_assets[pkg] = [CodeAsset(qn, typ, nsp or "", name, typ in structural or st == "error")
+            package_assets[pkg] = [CodeAsset(qn, typ, nsp or "", name, typ in structural)
                                    for qn, typ, nsp, name, st in rows]
     if run is not None:
         run.packages_total, run.packages_done = len(package_names), 0

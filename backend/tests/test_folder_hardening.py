@@ -394,3 +394,41 @@ def test_irtnode_real_shape_binary_strings_and_entities():
     dec = decode_irtnode(base64.b64encode(_java_ser(["nlb.config.jdbc:Unica2Sql"])).decode())
     assert find_name_positions(dec, {name}) == []
     assert {n for n, _ in find_name_positions(dec, {name}, {name.lower(): name})} == {name}
+
+
+def _tc_strings(strings: list[str]) -> bytes:
+    """Java ObjectOutputStream style: 0x74 marker + 2-byte length + text, so the NEXT marker 't' follows a name."""
+    out = b"\xac\xed\x00\x05\x0b\x04\x00\x00"
+    for t in strings:
+        out += b"t" + len(t.encode()).to_bytes(2, "big") + t.encode()
+    return out + b"x"
+
+
+def test_irtnode_marker_byte_after_name_does_not_hide_it():
+    import base64
+
+    from app.scanner.code_analysis import decode_irtnode, names_in_decoded
+
+    name = "nlb.config.jdbc:Unica2SQL"
+    strings = ["serviceTemplateName", "com.wm.adapter.wmjdbc.services.StoredProcedureWithSignature",
+               "connectionName", name, "templateProperties", "pTrackResponse;1"]
+    dec = decode_irtnode(base64.b64encode(_tc_strings(strings)).decode())
+    assert {n for n, _ in names_in_decoded(dec, {name})} == {name}
+    # never reports a shorter known name for a longer, also known, one
+    dec = decode_irtnode(base64.b64encode(_tc_strings(["x:getOrders"])).decode())
+    assert {n for n, _ in names_in_decoded(dec, {"x:getOrder", "x:getOrders"})} == {"x:getOrders"}
+
+
+def test_adapter_service_with_extraction_error_is_still_searched(tmp_path):
+    import base64
+
+    from app.scanner.code_analysis import CodeAsset, analyse_package
+
+    pkg = tmp_path / "P"
+    svc = pkg / "ns" / "a" / "svc"
+    svc.mkdir(parents=True)
+    payload = base64.b64encode(_tc_strings(["connectionName", "nlb.config.jdbc:Unica2SQL"])).decode()
+    (svc / "node.ndf").write_text(f'<Values><value name="IRTNODE_PROPERTY">{payload}</value></Values>')
+    a = CodeAsset("a:svc", "adapterservice", "a", "svc", False)
+    refs, _ = analyse_package(pkg, [a], {"nlb.config.jdbc:Unica2SQL", "a:svc"})
+    assert [(r.target_qualified_name, r.relationship_type) for r in refs] == [("nlb.config.jdbc:Unica2SQL", "uses_connection")]
