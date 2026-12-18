@@ -68,6 +68,10 @@ export function mockGraph(req: GraphRequest): GraphResponse {
   const ids = new Set(all.filter(visible).map((n) => n.id));
   const edges = MOCK_EDGES.filter((e) => {
     if (!ids.has(e.source) || !ids.has(e.target)) return false;
+    if (!f.show_intra_package) {
+      const a = all.find((n) => n.id === e.source), b = all.find((n) => n.id === e.target);
+      if (a && b && a.kind === "asset" && b.kind === "asset" && a.package === b.package) return false;
+    }
     if (f.relationship_types?.length && !f.relationship_types.includes(e.relationship_type)) return false;
     if (f.confidences?.length && !f.confidences.includes(e.confidence)) return false;
     if (f.resolution_statuses?.length && !f.resolution_statuses.includes(e.resolution_status)) return false;

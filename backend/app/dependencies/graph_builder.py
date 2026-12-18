@@ -108,6 +108,10 @@ class _Acc:
 
 
 def _edge_filters(stmt: Select, f: GraphFilters) -> Select:
+    if f.hide_intra_package:
+        stmt = stmt.where(
+            or_(Dependency.target_package.is_(None), Dependency.source_package != Dependency.target_package)
+        )
     if f.relationship_types:
         stmt = stmt.where(Dependency.relationship_type.in_(f.relationship_types))
     if f.discovery_methods:

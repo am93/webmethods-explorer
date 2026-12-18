@@ -281,3 +281,15 @@ def test_package_level_groups_unresolved_references(w):
     # entity level is unchanged: one node per distinct unresolved target
     ge = build_graph(w.s, req(seeds=[w.ids["a:svc"]]))
     assert sum(1 for n in ge.nodes if n.kind == "unresolved") >= 6
+
+
+def test_hide_intra_package_edges(w):
+    w.dep("a:svc", "a:other")  # same package A
+    w.s.commit()
+    seed = [w.ids["a:svc"]]
+    shown = build_graph(w.s, req(seeds=seed))
+    assert aid(w, "a:other") in {n.id for n in shown.nodes}
+    hidden = build_graph(w.s, req(seeds=seed, filters=GraphFilters(hide_intra_package=True)))
+    ids = {n.id for n in hidden.nodes}
+    assert aid(w, "a:other") not in ids
+    assert aid(w, "b:svc") in ids and unresolved_node_id("ghost:svc") in ids  # cross-package and unresolved stay

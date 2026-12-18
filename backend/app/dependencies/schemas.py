@@ -44,6 +44,8 @@ class GraphFilters(BaseModel):
     discovery_methods: list[str] | None = None
     confidences: list[str] | None = None
     resolution_statuses: list[str] | None = None
+    # drop edges between two assets of the same package (calls inside a package)
+    hide_intra_package: bool = False
 
 
 class GraphRequest(BaseModel):

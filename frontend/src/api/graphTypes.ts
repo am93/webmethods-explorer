@@ -11,6 +11,8 @@ export interface GraphFilters {
   discovery_methods?: string[];
   confidences?: Confidence[];
   resolution_statuses?: ResolutionStatus[];
+  /** UI only: show dependencies between assets of the same package (default off = hidden). */
+  show_intra_package?: boolean;
 }
 
 export interface GraphRequest {
