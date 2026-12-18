@@ -124,7 +124,5 @@ export interface InventoryApi {
   asset(id: string): Promise<AssetDetail>;
   search(query: SearchQuery): Promise<Page<AssetOut>>;
   assetTypes(instanceId: string): Promise<AssetTypeCount[]>;
-  /** Assets of one package (first `limit`), for adding a whole package to the graph. */
-  packageAssets(instanceId: string, pkg: string, limit: number): Promise<Page<AssetOut>>;
   dependencies(id: string, direction: "outgoing" | "incoming"): Promise<DependencyList>;
 }
