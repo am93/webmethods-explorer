@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Copy, Eye, Folder, FolderOpen, Layers, Loader2, Package, Plus, AlertTriangle } from "lucide-react";
+import { X, ArrowDown, ArrowUp, ChevronRight, Copy, Eye, Folder, FolderOpen, Layers, Loader2, Package, Plus, AlertTriangle } from "lucide-react";
 import { inventoryApi } from "../../api/inventoryApi";
 import type { AssetOut } from "../../api/inventoryTypes";
 import { inventoryKeys, useInstances, usePackages } from "../../hooks/useInventory";
 import { addPackageToGraph } from "./addPackage";
+import {
+  SORT_LABEL, STATUS_LABEL, defaultPackageView, filterSortPackages,
+  type PackageViewState, type SortKey, type StatusFilter,
+} from "./packageView";
 import { selectionStore, useSelection } from "../../stores/selectionStore";
 import { SearchControls, SearchResults } from "../Search";
 import { emptySearch, useDebouncedValue, type SearchState } from "../Search/searchState";
@@ -46,6 +50,7 @@ function PackageTree({ instanceId }: { instanceId: string }) {
 
   const [expanded, setExpanded] = useState<ExpandedMap>({});
   const [groupByType, setGroupByType] = useState(false);
+  const [view, setView] = useState<PackageViewState>(defaultPackageView);
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -68,7 +73,9 @@ function PackageTree({ instanceId }: { instanceId: string }) {
     children[id] = { nodes: q.data?.nodes, loading: q.isLoading, error: q.error ? (q.error as Error).message : undefined };
   });
 
-  const rows = flattenTree(packages.data?.items ?? [], expanded, children, groupByType);
+  const allPackages = useMemo(() => packages.data?.items ?? [], [packages.data]);
+  const shownPackages = useMemo(() => filterSortPackages(allPackages, view), [allPackages, view]);
+  const rows = flattenTree(shownPackages, expanded, children, groupByType);
   const assetOrder = rows.filter((r) => r.kind === "asset").map((r) => r.assetId!);
   const focusIndex = Math.max(0, rows.findIndex((r) => r.id === focusedId));
 
@@ -238,12 +245,17 @@ function PackageTree({ instanceId }: { instanceId: string }) {
 
   if (packages.isLoading) return <div className="p-3 text-xs text-muted">Loading packages…</div>;
   if (packages.error) return <div role="alert" className="p-3 text-xs text-red-400">Failed to load packages: {(packages.error as Error).message}</div>;
-  if (!rows.length) return <div className="p-3 text-xs text-muted">No packages found. Run a scan to populate the inventory.</div>;
+  if (!allPackages.length) return <div className="p-3 text-xs text-muted">No packages found. Run a scan to populate the inventory.</div>;
+  const filtered = shownPackages.length !== allPackages.length;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center justify-between border-b border-line px-2 py-1 text-[11px] text-muted">
-        <span>{selected.length ? `${selected.length} selected` : `${packages.data?.total ?? 0} packages`}</span>
+        <span>
+          {selected.length
+            ? `${selected.length} selected`
+            : `${filtered ? `${shownPackages.length} of ${allPackages.length}` : allPackages.length} packages`}
+        </span>
         <button
           aria-pressed={groupByType}
           onClick={() => setGroupByType((v) => !v)}
@@ -253,6 +265,45 @@ function PackageTree({ instanceId }: { instanceId: string }) {
           <Layers size={12} /> Group by type
         </button>
       </div>
+      <div className="flex flex-col gap-1 border-b border-line px-2 py-1.5">
+        <div className="relative">
+          <input
+            type="text"
+            aria-label="Filter packages"
+            placeholder="Filter packages…"
+            value={view.text}
+            onChange={(e) => setView((v) => ({ ...v, text: e.target.value }))}
+            className="w-full rounded border border-line bg-surface py-0.5 pl-2 pr-6 text-xs placeholder:text-muted focus:border-accent focus:outline-none"
+          />
+          {view.text && (
+            <button aria-label="Clear package filter" onClick={() => setView((v) => ({ ...v, text: "" }))} className="absolute right-1 top-1/2 -translate-y-1/2 text-muted hover:text-ink">
+              <X size={12} />
+            </button>
+          )}
+        </div>
+        <div className="flex gap-1">
+          <select aria-label="Sort packages by" value={view.sort} onChange={(e) => setView((v) => ({ ...v, sort: e.target.value as SortKey }))} className="min-w-0 flex-1 rounded border border-line bg-surface px-1 py-0.5 text-xs focus:border-accent focus:outline-none">
+            {(Object.keys(SORT_LABEL) as SortKey[]).map((k) => <option key={k} value={k}>Sort: {SORT_LABEL[k]}</option>)}
+          </select>
+          <button
+            aria-label={view.dir === "asc" ? "Ascending (click for descending)" : "Descending (click for ascending)"}
+            title={view.dir === "asc" ? "Ascending" : "Descending"}
+            onClick={() => setView((v) => ({ ...v, dir: v.dir === "asc" ? "desc" : "asc" }))}
+            className="rounded border border-line bg-surface px-1.5 text-xs hover:bg-line"
+          >
+            {view.dir === "asc" ? <ArrowUp size={12} /> : <ArrowDown size={12} />}
+          </button>
+          <select aria-label="Filter packages by status" value={view.status} onChange={(e) => setView((v) => ({ ...v, status: e.target.value as StatusFilter }))} className="min-w-0 flex-1 rounded border border-line bg-surface px-1 py-0.5 text-xs focus:border-accent focus:outline-none">
+            {(Object.keys(STATUS_LABEL) as StatusFilter[]).map((k) => <option key={k} value={k}>{STATUS_LABEL[k]}</option>)}
+          </select>
+        </div>
+      </div>
+      {!rows.length && (
+        <div className="p-3 text-xs text-muted">
+          No packages match the filter.{" "}
+          <button className="text-accent underline" onClick={() => setView(defaultPackageView)}>Reset</button>
+        </div>
+      )}
       <div
         ref={scroller}
         role="tree"
@@ -263,7 +314,7 @@ function PackageTree({ instanceId }: { instanceId: string }) {
         onKeyDown={onKeyDown}
         onFocus={() => !focusedId && setFocusedId(rows[0]?.id ?? null)}
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-        className="min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+        className={`min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${rows.length ? "" : "hidden"}`}
       >
         <div style={{ height: rows.length * ROW_HEIGHT, position: "relative" }}>
           {rows.slice(start, end).map((row, i) => {
