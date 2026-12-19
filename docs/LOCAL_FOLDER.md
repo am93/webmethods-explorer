@@ -66,6 +66,7 @@ and `XYZ-1234` are the same ticket).
   their description (`asset.description`), so no rescan is needed. A rescan replaces an asset's tickets and date with
   what its comment says now.
 * **Known limits**: package coverage numbers stay package-wide.
+* If you add an asset to the graph *before* adding its ticket, its package is already a plain seed and the ticket restriction does not apply to that package (a plain package seed wins). Add the ticket first, or clear the graph and start from the ticket.
 
 ## Honest limits
 * Dependencies are **static** (read from files, confidence `static`), not server-reported. References to assets that are
