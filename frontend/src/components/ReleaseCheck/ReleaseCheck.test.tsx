@@ -138,7 +138,7 @@ test("Check (Enter) shows the summary, warnings, truncation notice and the group
   expect(within(screen.getByRole("list", { name: "Warnings" })).getByText(/unresolved references/)).toBeInTheDocument();
   expect(screen.getByText(/result was truncated/)).toBeInTheDocument();
   expect(screen.getByRole("tab", { name: "List" })).toHaveAttribute("aria-selected", "true");
-  expect(screen.getByRole("tab", { name: "Graph" })).toBeDisabled();
+  expect(screen.getByRole("tab", { name: "Graph" })).toBeEnabled();
   expect(screen.queryByText(/comes next/i)).toBeNull();
   expect(screen.getByRole("list", { name: "Same entity changed in both" })).toBeInTheDocument();
   // the result was computed on the current pool: its distinct package count is shown with the pool
@@ -211,8 +211,11 @@ test("a new ticket that is itself in the pool still gets the pool's package coun
   await screen.findByText(/1 conflict/);
   expect(screen.getByText("2 tickets, 3 packages")).toBeInTheDocument();
   expect(screen.queryByText(/Re-checking|pool changed/)).toBeNull();
-  // the Graph tab (disabled until the graph exists) points at no missing panel
-  expect(screen.getByRole("tab", { name: "Graph" })).not.toHaveAttribute("aria-controls");
+  // both sub-tabs point at existing panels
+  for (const name of ["List", "Graph"]) {
+    const id = screen.getByRole("tab", { name }).getAttribute("aria-controls")!;
+    expect(document.getElementById(id)).toHaveAttribute("role", "tabpanel");
+  }
 });
 
 test("Clear pool confirmation: focus on Cancel, Escape cancels, focus returns to Clear pool", async () => {
@@ -238,4 +241,81 @@ test("an open Clear pool confirmation does not carry over to another instance", 
   await screen.findByRole("button", { name: "Remove XYZ-1" });
   expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(calls.some((c) => c.method === "PUT")).toBe(false);
+});
+
+/** A result whose graph has the packages of its findings (affected), an idle pool package and edges. */
+function graphResult() {
+  const findings = [finding("depends_on_pool_entity", "Alpha", "a:b", ["Pool", "p:x"]), finding("shared_package", "Beta", "b:a", null)];
+  return result(findings, {
+    graph: {
+      nodes: [
+        { id: "pkg:Alpha", package: "Alpha", role: "new", state: "new", pool_tickets: [], new_entity_count: 1, finding_count: 1 },
+        { id: "pkg:Pool", package: "Pool", role: "pool", state: "match", pool_tickets: ["XYZ-1"], new_entity_count: 0, finding_count: 1 },
+        { id: "pkg:Beta", package: "Beta", role: "pool", state: "match", pool_tickets: ["XYZ-2"], new_entity_count: 1, finding_count: 1 },
+        { id: "pkg:Idle", package: "Idle", role: "pool", state: "dimmed", pool_tickets: ["XYZ-2"], new_entity_count: 0, finding_count: 0 },
+      ],
+      edges: [{ source: "pkg:Alpha", target: "pkg:Pool", kind: "depends_on_pool_entity", count: 1 }],
+    },
+  });
+}
+const graphNode = (pkg: string) => screen.getAllByTestId("release-node").find((n) => n.getAttribute("aria-label")!.startsWith(`Package ${pkg},`))!;
+
+test("Graph tab: shows the graph; selecting a node filters the list, a list package chip marks the node", async () => {
+  backend([["XYZ-1", 1, 1], ["XYZ-2", 1, 1]], () => [200, graphResult()]);
+  renderView();
+  await screen.findByText("XYZ-1");
+  submit("NEW-1");
+  await screen.findByText(/2 conflicts/);
+  expect(screen.queryByTestId("release-graph")).toBeNull(); // mounted on the first visit only
+  fireEvent.click(screen.getByRole("tab", { name: "Graph" }));
+  expect(screen.getByRole("tab", { name: "Graph" })).toHaveAttribute("aria-selected", "true");
+  expect(document.getElementById("release-panel-list")).not.toBeVisible();
+  await vi.waitFor(() => expect(screen.getAllByTestId("release-node")).toHaveLength(4));
+  expect(graphNode("Idle")).toHaveAttribute("aria-disabled", "true");
+
+  fireEvent.click(graphNode("Pool"));
+  expect(graphNode("Pool")).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(screen.getByRole("tab", { name: "List" }));
+  expect(screen.getByText("Package: Pool (1)")).toBeInTheDocument();
+  expect(screen.getByRole("list", { name: "New ticket uses a pool entity" }).querySelector("li")).toHaveAttribute("data-highlighted", "true");
+
+  // list -> graph: a package chip in a row selects the node
+  fireEvent.click(screen.getByRole("button", { name: "Clear package filter" }));
+  fireEvent.click(within(screen.getByRole("list", { name: "Same package only" })).getByRole("button", { name: "Beta" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Graph" }));
+  expect(graphNode("Beta")).toHaveAttribute("aria-pressed", "true");
+  expect(graphNode("Pool")).toHaveAttribute("aria-pressed", "false");
+  // clicking the selected node again clears the filter in both views
+  fireEvent.click(graphNode("Beta"));
+  expect(graphNode("Beta")).toHaveAttribute("aria-pressed", "false");
+  fireEvent.click(screen.getByRole("tab", { name: "List" }));
+  expect(screen.queryByRole("button", { name: "Clear package filter" })).toBeNull();
+});
+
+test("List/Graph sub-tabs: arrow keys, Home and End move focus and activate (roving tabindex)", async () => {
+  backend([["XYZ-1", 1, 1]], () => [200, graphResult()]);
+  renderView();
+  await screen.findByText("XYZ-1");
+  submit("NEW-1");
+  await screen.findByText(/2 conflicts/);
+  const list = screen.getByRole("tab", { name: "List" });
+  const graph = screen.getByRole("tab", { name: "Graph" });
+  expect(list).toHaveAttribute("tabindex", "0");
+  expect(graph).toHaveAttribute("tabindex", "-1");
+  list.focus();
+  fireEvent.keyDown(list, { key: "ArrowRight" });
+  expect(graph).toHaveFocus();
+  expect(graph).toHaveAttribute("aria-selected", "true");
+  expect(graph).toHaveAttribute("tabindex", "0");
+  fireEvent.keyDown(graph, { key: "ArrowRight" }); // wraps
+  expect(list).toHaveFocus();
+  fireEvent.keyDown(list, { key: "End" });
+  expect(graph).toHaveFocus();
+  fireEvent.keyDown(graph, { key: "Home" });
+  expect(list).toHaveFocus();
+  expect(list).toHaveAttribute("aria-selected", "true");
+  fireEvent.keyDown(list, { key: "ArrowLeft" });
+  expect(graph).toHaveAttribute("aria-selected", "true");
+  fireEvent.keyDown(graph, { key: "a" });
+  expect(graph).toHaveAttribute("aria-selected", "true");
 });

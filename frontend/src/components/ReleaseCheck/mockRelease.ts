@@ -8,15 +8,21 @@ import { normalizeTicket } from "./tickets";
  * ids of `?mockInventory=1` (PackageTree/mockInventory.ts), so "Open in explorer" works when both are set.
  */
 
-/** Packages and asset counts carrying each known mock ticket. */
+/**
+ * Packages and asset counts carrying each known mock ticket. Checking XYZ-1234 against the initial pool gives a
+ * graph with every state: affected pool packages, several not affected ones (grayed out), a new-ticket-only package
+ * (NotifyPkg) with edges both ways, and a package with more than three pool tickets (OrderPkg).
+ */
 const TICKETS: Record<string, { assets: number; packages: string[] }> = {
-  "XYZ-1234": { assets: 3, packages: ["OrderPkg", "CommonPkg"] },
+  "XYZ-1234": { assets: 4, packages: ["OrderPkg", "CommonPkg", "NotifyPkg"] },
   "XYZ-2000": { assets: 2, packages: ["OrderPkg", "DbAdapterPkg"] },
-  "XYZ-2100": { assets: 1, packages: ["CommonPkg"] },
-  "XYZ-2200": { assets: 3, packages: ["BillingPkg"] },
+  "XYZ-2100": { assets: 4, packages: ["CommonPkg", "OrderPkg", "ReportingPkg", "CustomerPkg"] },
+  "XYZ-2200": { assets: 4, packages: ["BillingPkg", "InventoryPkg", "ShippingPkg"] },
+  "XYZ-2300": { assets: 5, packages: ["OrderPkg", "AuditPkg", "PricingPkg", "ArchivePkg"] },
+  "XYZ-2400": { assets: 2, packages: ["OrderPkg", "SchedulerPkg"] },
 };
 
-const INITIAL_POOL = ["XYZ-1000", "XYZ-2000", "XYZ-2100", "XYZ-2200"];
+const INITIAL_POOL = ["XYZ-1000", "XYZ-2000", "XYZ-2100", "XYZ-2200", "XYZ-2300", "XYZ-2400"];
 let pool: string[] = [...INITIAL_POOL];
 
 /** Back to the initial pool (tests). */
@@ -33,6 +39,7 @@ const SEVERITY: Record<FindingKind, number> = {
 const createOrder = ent("OrderPkg", "orders.api:createOrder", "flow", ["XYZ-2000", "XYZ-1234"]);
 const cancelOrder = ent("OrderPkg", "orders.api:cancelOrder", "flow", ["XYZ-1234"]);
 const logEvent = ent("CommonPkg", "common.util:logEvent", "flow", ["XYZ-1234"]);
+const sendMail = ent("NotifyPkg", "notify.mail:sendMail", "flow", ["XYZ-1234"]);
 
 /** Findings of the new ticket XYZ-1234 against every known pool ticket (filtered by the current pool on check). */
 const FINDINGS_1234: Finding[] = [
@@ -47,6 +54,10 @@ const FINDINGS_1234: Finding[] = [
   { kind: "depends_on_pool_package", package: "CommonPkg", entity: logEvent, other: other("BillingPkg", "billing.api:postInvoice", []),
     pool_tickets: ["XYZ-2200"], relationship_type: "references", direction: "uses" },
   { kind: "shared_package", package: "CommonPkg", entity: logEvent, other: null, pool_tickets: ["XYZ-2100"], relationship_type: null, direction: null },
+  { kind: "depends_on_pool_entity", package: "NotifyPkg", entity: sendMail, other: other("DbAdapterPkg", "db.services:insertOrder", ["XYZ-2000"]),
+    pool_tickets: ["XYZ-2000"], relationship_type: "references", direction: "uses" },
+  { kind: "used_by_pool_entity", package: "NotifyPkg", entity: sendMail, other: other("BillingPkg", "billing.jobs:sendReminders", ["XYZ-2200"]),
+    pool_tickets: ["XYZ-2200"], relationship_type: "invokes", direction: "used_by" },
 ].map((f) => ({ ...f, severity: SEVERITY[f.kind as FindingKind] }) as Finding);
 
 const poolOut = (): PoolOut => ({

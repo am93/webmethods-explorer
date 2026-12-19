@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Search } from "lucide-react";
 import { ApiError } from "../../api/http";
@@ -8,6 +8,7 @@ import type { ReleaseCheckOut } from "../../api/releaseTypes";
 import { inventoryKeys } from "../../hooks/useInventory";
 import { selectionStore, useSelection } from "../../stores/selectionStore";
 import PoolEditor from "./PoolEditor";
+import ReleaseGraph from "./ReleaseGraph";
 import ResultList from "./ResultList";
 import { poolPackageCount, summaryText } from "./findings";
 import { normalizeTicket } from "./tickets";
@@ -18,6 +19,7 @@ import { viewStore } from "./viewStore";
 const MOCK_IID = "inst-1";
 
 type SubTab = "list" | "graph";
+const SUB_TABS: { id: SubTab; label: string }[] = [{ id: "list", label: "List" }, { id: "graph", label: "Graph" }];
 
 const errorText = (e: unknown) => (e instanceof ApiError ? e.detail : e instanceof Error ? e.message : String(e));
 
@@ -80,7 +82,11 @@ export default function ReleaseCheckView() {
   const ticket = submitted && submitted.iid === instanceId ? submitted.ticket : null;
   const check = useReleaseCheck(instanceId, ticket);
   const [subTab, setSubTab] = useState<SubTab>("list");
-  // Selected package: the list filters/highlights by it; the graph (next task) selects it too.
+  // The graph mounts on the first visit of its tab and then stays (hidden) like the list, keeping zoom and pan.
+  const [graphSeen, setGraphSeen] = useState(false);
+  if (subTab === "graph" && !graphSeen) setGraphSeen(true);
+  const tabRefs = useRef<Partial<Record<SubTab, HTMLButtonElement | null>>>({});
+  // Selected package: the list filters/highlights by it; the graph marks its node (shared by both tabs).
   const [selected, setSelected] = useState<{ iid: string | null; ticket: string | null; pkg: string } | null>(null);
   const selectedPackage = selected && selected.iid === instanceId && selected.ticket === ticket ? selected.pkg : null;
   const onSelectPackage = (pkg: string | null) => setSelected(pkg ? { iid: instanceId, ticket, pkg } : null);
@@ -119,17 +125,29 @@ export default function ReleaseCheckView() {
     return <div className="p-4 text-sm text-muted">Select an instance in the explorer first.</div>;
   }
 
-  const tab = (id: SubTab, label: string, disabled = false) => (
+  // Sub-tabs "List | Graph": arrow keys / Home / End move and activate (roving tabindex, like the header ViewToggle).
+  const onTabKeyDown = (e: KeyboardEvent) => {
+    const i = SUB_TABS.findIndex((t) => t.id === subTab);
+    const n = SUB_TABS.length;
+    const next = e.key === "ArrowRight" ? (i + 1) % n
+      : e.key === "ArrowLeft" ? (i - 1 + n) % n
+        : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : -1;
+    if (next < 0) return;
+    e.preventDefault();
+    setSubTab(SUB_TABS[next].id);
+    tabRefs.current[SUB_TABS[next].id]?.focus();
+  };
+  const tab = ({ id, label }: { id: SubTab; label: string }) => (
     <button
+      key={id}
+      ref={(el) => { tabRefs.current[id] = el; }}
       id={`release-tab-${id}`}
       role="tab"
       aria-selected={subTab === id}
-      aria-controls={disabled ? undefined : `release-panel-${id}`}
-      aria-disabled={disabled || undefined}
-      disabled={disabled}
+      aria-controls={`release-panel-${id}`}
       tabIndex={subTab === id ? 0 : -1}
       onClick={() => setSubTab(id)}
-      className={`rounded px-2 py-0.5 ${subTab === id ? "bg-accent/25 text-ink" : "text-muted hover:bg-line hover:text-ink"} disabled:opacity-40 disabled:hover:bg-transparent`}
+      className={`rounded px-2 py-0.5 ${subTab === id ? "bg-accent/25 text-ink" : "text-muted hover:bg-line hover:text-ink"}`}
     >
       {label}
     </button>
@@ -152,13 +170,14 @@ export default function ReleaseCheckView() {
         <Summary r={result} />
         {result.findings.length > 0 && (
           <>
-            <div role="tablist" aria-label="Result view" className="flex items-center gap-1 border-b border-line px-2 py-1 text-xs">
-              {tab("list", "List")}
-              {/* Task 4: enable and render <ReleaseGraph result={result} selectedPackage onSelectPackage /> in release-panel-graph. */}
-              {tab("graph", "Graph", true)}
+            <div role="tablist" aria-label="Result view" onKeyDown={onTabKeyDown} className="flex items-center gap-1 border-b border-line px-2 py-1 text-xs">
+              {SUB_TABS.map(tab)}
             </div>
             <div id="release-panel-list" role="tabpanel" aria-labelledby="release-tab-list" hidden={subTab !== "list"} className="min-h-0 flex-1 overflow-hidden">
               <ResultList findings={result.findings} selectedPackage={selectedPackage} onSelectPackage={onSelectPackage} onOpen={openInExplorer} />
+            </div>
+            <div id="release-panel-graph" role="tabpanel" aria-labelledby="release-tab-graph" hidden={subTab !== "graph"} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              {graphSeen && <ReleaseGraph result={result} selectedPackage={selectedPackage} onSelectPackage={onSelectPackage} />}
             </div>
           </>
         )}

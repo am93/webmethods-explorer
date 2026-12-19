@@ -1,0 +1,22 @@
+import { mockReleaseApi, resetMockRelease } from "./mockRelease";
+
+afterEach(() => resetMockRelease());
+
+test("?mockRelease=1: XYZ-1234 against the initial pool shows every graph state and both edge directions", async () => {
+  resetMockRelease();
+  const r = await mockReleaseApi.check("x", "XYZ-1234");
+  const states = (s: string) => r.graph.nodes.filter((n) => n.state === s).map((n) => n.package);
+  expect(states("match").length).toBeGreaterThanOrEqual(2);
+  expect(states("dimmed").length).toBeGreaterThanOrEqual(5);
+  expect(states("new")).toEqual(["NotifyPkg"]);
+  expect(r.graph.nodes.find((n) => n.state === "new")?.role).toBe("new");
+  expect(r.graph.nodes.some((n) => n.pool_tickets.length > 3)).toBe(true); // "+n" chip
+  for (const n of r.graph.nodes.filter((x) => x.state === "dimmed")) expect(n.finding_count).toBe(0);
+  const kinds = new Set(r.graph.edges.map((e) => e.kind.split("_pool")[0]));
+  expect(kinds).toEqual(new Set(["depends_on", "used_by"]));
+  const ids = new Set(r.graph.nodes.map((n) => n.id));
+  for (const e of r.graph.edges) expect(ids.has(e.source) && ids.has(e.target)).toBe(true);
+  // dimmed packages take part in no edge
+  const dimmed = new Set(r.graph.nodes.filter((n) => n.state === "dimmed").map((n) => n.id));
+  expect(r.graph.edges.some((e) => dimmed.has(e.source) || dimmed.has(e.target))).toBe(false);
+});
