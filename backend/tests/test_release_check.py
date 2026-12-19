@@ -373,12 +373,13 @@ def test_large_case_is_fast(client):
     with sf() as s:
         s.execute(insert(Asset), assets)
         s.execute(insert(AssetTicket), tickets)
-        all_ids = [a["id"] for a in assets]
+        pool_ids = [a["id"] for a in assets if a["qualified_name"].startswith("p:")]
         rows = [dict(instance_id=iid, source_asset_id=a, target_asset_id=b, source_package=sp, target_package=tp,
                      relationship_type="invokes", discovery_method="static", evidence_source="x",
                      confidence="high", resolution_status="resolved") for a, b, sp, tp in deps]
-        rows += [dict(instance_id=iid, source_asset_id=all_ids[(7 * i) % len(all_ids)],
-                      target_asset_id=all_ids[(13 * i + 1) % len(all_ids)], source_package="X",
+        # filler: pool -> pool rows (never read: they do not touch the new ticket)
+        rows += [dict(instance_id=iid, source_asset_id=pool_ids[(7 * i) % n],
+                      target_asset_id=pool_ids[(13 * i + 1) % n], source_package="X",
                       target_package="Y", relationship_type="references", discovery_method="static",
                       evidence_source="x", confidence="high", resolution_status="resolved")
                  for i in range(5000)]
@@ -390,5 +391,106 @@ def test_large_case_is_fast(client):
     elapsed = time.perf_counter() - t0
     assert elapsed < 3, elapsed
     assert body["summary"]["new_ticket_entities"] == n
-    assert body["summary"]["depends_on_pool_entity"] >= n
-    assert len(body["findings"]) <= svc.MAX_FINDINGS
+    sm = body["summary"]
+    # n -> p and p -> n per pair: one finding each, the tie goes to depends_on
+    assert {k: sm[k] for k in KINDS} == {**dict.fromkeys(KINDS, 0), "depends_on_pool_entity": n}
+    assert (sm["total"], sm["new_ticket_packages"], sm["conflicting_pool_packages"]) == (n, 50, 50)
+    assert len(body["findings"]) == n and body["truncated"] is False
+
+
+def _seed_cross_chunk(client):
+    iid = _instance(client)
+    sd = Seed(client, iid)
+    for i in range(7):
+        sd.asset(f"n{i}", f"N{i % 3}", ["NEW-1"])
+    sd.asset("nb", "PA", ["NEW-1", "REL-1"])     # new + pool entity: shared_entity
+    sd.asset("p1", "PA", ["REL-1"])
+    sd.asset("p2", "PB", ["REL-2"])
+    sd.asset("pa_plain", "PA")
+    sd.asset("pb_plain", "PB")
+    sd.asset("p_gone", "PB", ["REL-2"], removed=True)
+    sd.dep("n0", "n6")      # new <-> new, different chunks, no pool entity: nothing
+    sd.dep("n6", "n0")
+    sd.dep("n1", "nb")      # new -> new pool entity (other chunk): depends_on_pool_entity
+    sd.dep("nb", "n5")      # new pool entity -> new (other chunk): used_by_pool_entity
+    sd.dep("n2", "p1")      # depends_on_pool_entity
+    sd.dep("p2", "n3")      # used_by_pool_entity
+    sd.dep("n4", "pa_plain")  # depends_on_pool_package
+    sd.dep("pb_plain", "n6")  # used_by_pool_package
+    sd.dep("p_gone", "n0")    # removed pool entity as source: nothing
+    sd.dep("n0", None)
+    sd.dep("n6", None)
+    sd.dep("nb", None)
+    sd.done()
+    _pool(client, iid, ["REL-1", "REL-2"])
+    return iid
+
+
+def test_small_chunks_give_the_same_exact_result(client, monkeypatch):
+    iid = _seed_cross_chunk(client)
+    default = _check(client, iid, "NEW-1")
+    monkeypatch.setattr(svc, "CHUNK", 2)
+    small = _check(client, iid, "NEW-1")
+    assert small == default
+    assert _pairs(small) == {
+        ("shared_entity", "x:nb", None),
+        ("depends_on_pool_entity", "x:n1", "x:nb"),
+        ("used_by_pool_entity", "x:n5", "x:nb"),
+        ("depends_on_pool_entity", "x:n2", "x:p1"),
+        ("used_by_pool_entity", "x:n3", "x:p2"),
+        ("depends_on_pool_package", "x:n4", "x:pa_plain"),
+        ("used_by_pool_package", "x:n6", "x:pb_plain"),
+    }
+    sm = small["summary"]
+    assert {k: sm[k] for k in KINDS} == {
+        "shared_entity": 1, "depends_on_pool_entity": 2, "used_by_pool_entity": 2,
+        "depends_on_pool_package": 1, "used_by_pool_package": 1, "shared_package": 0}
+    assert (sm["total"], sm["new_ticket_entities"], sm["new_ticket_packages"],
+            sm["conflicting_pool_packages"]) == (7, 8, 4, 2)
+    assert small["warnings"] == ["3 unresolved references of the new ticket were not checked"]
+    assert len(small["findings"]) == 7
+
+
+def test_removed_pool_entity_using_a_new_entity_gives_nothing(client):
+    iid = _instance(client)
+    sd = Seed(client, iid)
+    sd.asset("n1", "NA", ["NEW-1"])
+    sd.asset("p_gone", "PB", ["REL-1"], removed=True)
+    sd.asset("p1", "PC", ["REL-1"])
+    sd.dep("p_gone", "n1")
+    sd.done()
+    _pool(client, iid, ["REL-1"])
+    body = _check(client, iid, "NEW-1")
+    assert body["findings"] == [] and body["summary"]["total"] == 0
+
+
+def test_more_than_one_chunk_of_new_entities(client):
+    iid = _instance(client)
+    n = 501
+    nids = [new_id() for _ in range(n)]
+    pid = new_id()
+    with client.app.state.session_factory() as s:
+        s.execute(insert(Asset), [dict(id=i, instance_id=iid, package_name="NA", qualified_name=f"n:{k}",
+                                       namespace_path="n", name=f"n{k}", asset_type="flow")
+                                  for k, i in enumerate(nids)]
+                  + [dict(id=pid, instance_id=iid, package_name="PB", qualified_name="p:1",
+                          namespace_path="p", name="p1", asset_type="flow")])
+        s.execute(insert(AssetTicket), [dict(asset_id=i, instance_id=iid, ticket="NEW-1") for i in nids]
+                  + [dict(asset_id=pid, instance_id=iid, ticket="REL-1")])
+        common = dict(instance_id=iid, relationship_type="invokes", discovery_method="static",
+                      evidence_source="x", confidence="high")
+        s.execute(insert(Dependency),
+                  [dict(source_asset_id=i, target_asset_id=pid, source_package="NA", target_package="PB",
+                        resolution_status="resolved", **common) for i in nids]
+                  + [dict(source_asset_id=nids[k], target_asset_id=nids[(k + 250) % n], source_package="NA",
+                          target_package="NA", resolution_status="resolved", **common) for k in range(n)]
+                  + [dict(source_asset_id=i, target_asset_id=None, source_package="NA", target_package=None,
+                          target_ref="missing", resolution_status="unresolved", **common) for i in nids])
+        s.commit()
+    _pool(client, iid, ["REL-1"])
+    body = _check(client, iid, "NEW-1")
+    assert body["summary"]["depends_on_pool_entity"] == n
+    assert body["summary"]["total"] == n
+    assert body["warnings"] == [f"{n} unresolved references of the new ticket were not checked"]
+    assert body["graph"]["edges"] == [
+        {"source": "pkg:NA", "target": "pkg:PB", "kind": "depends_on_pool_entity", "count": n}]

@@ -214,7 +214,7 @@ def release_check(s: Session, instance_id: str, ticket: str) -> dict:
     if unresolved:
         warnings.append(f"{unresolved} unresolved references of the new ticket were not checked")
 
-    # Other ends: alive, and only interesting when they are in a pool package.
+    # Other ends: every one is loaded (alive only); the classification below decides which matter.
     others = {x for src, tgt, _ in rows for x in (src, tgt) if x not in info}
     info.update(_alive_assets(s, instance_id, others))
 
