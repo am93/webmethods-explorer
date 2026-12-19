@@ -10,7 +10,7 @@ import type { ReleaseCheckOut } from "../../api/releaseTypes";
 type Call = { method: string; url: string; body: unknown };
 
 /** A fake backend: the pool lives in `pool`; the check answers with `check(ticket)`. */
-function backend(initial: [string, number, number][], check: (t: string) => [number, unknown] = () => [200, result([])]) {
+function backend(initial: [string, number, number][], check: (t: string) => [number, unknown] | Promise<[number, unknown]> = () => [200, result([])]) {
   let pool = [...initial];
   const calls: Call[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
@@ -29,7 +29,7 @@ function backend(initial: [string, number, number][], check: (t: string) => [num
       return ok(poolOut(pool));
     }
     if (url.includes("/release-check")) {
-      const [s, b] = check(new URL(url, "http://x").searchParams.get("ticket")!);
+      const [s, b] = await check(new URL(url, "http://x").searchParams.get("ticket")!);
       return ok(b, s);
     }
     return ok({ detail: "unexpected" }, 404);
@@ -177,4 +177,65 @@ test("changing the instance resets the result; Open in explorer switches view an
   await screen.findByText("XYZ-1");
   expect(screen.queryByText(/1 conflict/)).toBeNull();
   expect(screen.getByText(/Enter a new ticket/)).toBeInTheDocument();
+});
+
+test("after a pool edit the old result is dimmed and marked until the re-check answers", async () => {
+  const f = [finding("depends_on_pool_entity", "Alpha", "a:b", ["Pool", "p:x"])];
+  let release: (() => void) | null = null;
+  let n = 0;
+  const calls = backend([["XYZ-1", 1, 1], ["XYZ-2", 1, 1]], async () => {
+    n += 1;
+    if (n === 1) return [200, result(f, { pool: ["XYZ-1", "XYZ-2"] })];
+    await new Promise<void>((r) => { release = r; });
+    return [200, result(f, { pool: ["XYZ-2"] })];
+  });
+  renderView();
+  await screen.findByRole("button", { name: "Remove XYZ-1" });
+  submit("NEW-1");
+  await screen.findByText(/1 conflict/);
+  expect(screen.queryByText(/Re-checking/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Remove XYZ-1" }));
+  expect(await screen.findByText("Re-checking against the updated pool…")).toBeInTheDocument();
+  expect(screen.getByText(/1 conflict/).closest("[data-stale]")).toHaveClass("opacity-50");
+  expect(calls.filter((c) => c.url.includes("release-check"))).toHaveLength(2);
+  act(() => release!());
+  await vi.waitFor(() => expect(screen.queryByText(/Re-checking/)).toBeNull());
+  expect(screen.getByText(/1 conflict/).closest("[data-stale]")).toBeNull();
+});
+
+test("a new ticket that is itself in the pool still gets the pool's package count", async () => {
+  backend([["XYZ-1", 1, 1], ["NEW-1", 1, 1]], () => [200, result([finding("shared_package", "Alpha", "a:a", null)], { pool: ["XYZ-1"] })]);
+  renderView();
+  await screen.findByRole("button", { name: "Remove XYZ-1" });
+  submit("NEW-1");
+  await screen.findByText(/1 conflict/);
+  expect(screen.getByText("2 tickets, 3 packages")).toBeInTheDocument();
+  expect(screen.queryByText(/Re-checking|pool changed/)).toBeNull();
+  // the Graph tab (disabled until the graph exists) points at no missing panel
+  expect(screen.getByRole("tab", { name: "Graph" })).not.toHaveAttribute("aria-controls");
+});
+
+test("Clear pool confirmation: focus on Cancel, Escape cancels, focus returns to Clear pool", async () => {
+  backend([["XYZ-1", 1, 1]]);
+  renderView();
+  await screen.findByRole("button", { name: "Remove XYZ-1" });
+  const clear = screen.getByRole("button", { name: /Clear pool/ });
+  fireEvent.click(clear);
+  const cancel = within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" });
+  expect(cancel).toHaveFocus();
+  fireEvent.keyDown(cancel, { key: "Escape" });
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(clear).toHaveFocus();
+});
+
+test("an open Clear pool confirmation does not carry over to another instance", async () => {
+  const calls = backend([["XYZ-1", 1, 1]]);
+  renderView();
+  await screen.findByRole("button", { name: "Remove XYZ-1" });
+  fireEvent.click(screen.getByRole("button", { name: /Clear pool/ }));
+  expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+  act(() => selectionStore.setInstance("i2"));
+  await screen.findByRole("button", { name: "Remove XYZ-1" });
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(calls.some((c) => c.method === "PUT")).toBe(false);
 });

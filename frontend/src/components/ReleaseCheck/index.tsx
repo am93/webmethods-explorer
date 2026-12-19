@@ -88,9 +88,14 @@ export default function ReleaseCheckView() {
 
   const poolTickets = pool.data?.tickets ?? [];
   const result = check.data;
-  // A distinct package total is only known from a result computed on the current pool.
-  const samePool = !!result && result.pool.length === poolTickets.length && result.pool.every((t) => poolTickets.some((p) => p.ticket === t));
+  // Was the result computed on the current pool? (The backend compares a new ticket that is in the pool with the
+  // rest of the pool, so its `pool` lacks that ticket.) A distinct package total is only known from such a result.
+  const current = poolTickets.map((p) => p.ticket).filter((t) => t !== result?.ticket);
+  const samePool = !!result && result.pool.length === current.length && result.pool.every((t) => current.includes(t));
   const packageCount = result && samePool ? poolPackageCount(result) : null;
+  // An old result stays on screen while it is re-checked: it is dimmed and marked, never shown as current.
+  const refetching = check.isFetching && !check.isLoading;
+  const stale = !!result && (refetching || (pool.isSuccess && !samePool));
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -119,7 +124,7 @@ export default function ReleaseCheckView() {
       id={`release-tab-${id}`}
       role="tab"
       aria-selected={subTab === id}
-      aria-controls={`release-panel-${id}`}
+      aria-controls={disabled ? undefined : `release-panel-${id}`}
       aria-disabled={disabled || undefined}
       disabled={disabled}
       tabIndex={subTab === id ? 0 : -1}
@@ -140,6 +145,10 @@ export default function ReleaseCheckView() {
   } else if (result) {
     body = (
       <>
+        <p role="status" aria-live="polite" className={stale ? "border-b border-line px-3 py-1 text-[11px] text-amber-300" : "sr-only"}>
+          {stale ? (refetching ? "Re-checking against the updated pool…" : "The pool changed since this check; choose Check to update it.") : ""}
+        </p>
+        <div aria-busy={refetching || undefined} data-stale={stale || undefined} className={`flex min-h-0 flex-1 flex-col ${stale ? "opacity-50" : ""}`}>
         <Summary r={result} />
         {result.findings.length > 0 && (
           <>
@@ -153,6 +162,7 @@ export default function ReleaseCheckView() {
             </div>
           </>
         )}
+        </div>
       </>
     );
   }
@@ -161,6 +171,7 @@ export default function ReleaseCheckView() {
     <div className="flex h-full min-h-0">
       <aside className="flex w-80 shrink-0 flex-col gap-3 overflow-auto border-r border-line bg-panel p-3">
         <PoolEditor
+          key={instanceId}
           instanceId={instanceId}
           pool={pool.data}
           loading={pool.isLoading}

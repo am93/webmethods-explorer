@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Plus, Trash2, X } from "lucide-react";
 import type { PoolOut } from "../../api/releaseTypes";
 import { parseTickets, type ParsedTickets } from "./tickets";
@@ -20,8 +20,16 @@ export default function PoolEditor({ instanceId, pool, loading, error, packageCo
   const [text, setText] = useState("");
   const [rejected, setRejected] = useState<ParsedTickets | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
-  const mutation = usePoolMutation(instanceId);
   const tickets = pool?.tickets ?? [];
+  const mutation = usePoolMutation();
+  const clearRef = useRef<HTMLButtonElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const wasConfirming = useRef(false);
+  // When the confirmation closes, focus returns to "Clear pool" (or to the input once the pool is empty).
+  useEffect(() => {
+    if (wasConfirming.current && !confirmClear) (clearRef.current?.disabled ? inputRef.current : clearRef.current)?.focus();
+    wasConfirming.current = confirmClear;
+  }, [confirmClear, tickets.length]);
 
   const add = () => {
     const parsed = parseTickets(text, tickets.map((t) => t.ticket));
@@ -31,7 +39,7 @@ export default function PoolEditor({ instanceId, pool, loading, error, packageCo
       setText(parsed.invalid.join(" "));
       return;
     }
-    mutation.mutate({ op: "add", tickets: parsed.valid }, { onSuccess: () => setText(parsed.invalid.join(" ")) });
+    mutation.mutate({ iid: instanceId, op: "add", tickets: parsed.valid }, { onSuccess: () => setText(parsed.invalid.join(" ")) });
   };
 
   return (
@@ -39,6 +47,7 @@ export default function PoolEditor({ instanceId, pool, loading, error, packageCo
       <h2 id="pool-heading" className="text-xs font-medium uppercase tracking-wider text-muted">Reference tickets (release pool)</h2>
       <label htmlFor="pool-input" className="sr-only">Tickets to add</label>
       <textarea
+        ref={inputRef}
         id="pool-input"
         rows={3}
         value={text}
@@ -83,6 +92,7 @@ export default function PoolEditor({ instanceId, pool, loading, error, packageCo
         </span>
         {pool && <span>(max {pool.max_tickets})</span>}
         <button
+          ref={clearRef}
           onClick={() => setConfirmClear(true)}
           disabled={!tickets.length || mutation.isPending}
           className="ml-auto flex items-center gap-1 rounded px-1.5 py-0.5 text-muted hover:bg-line hover:text-ink disabled:opacity-40 disabled:hover:bg-transparent"
@@ -91,17 +101,25 @@ export default function PoolEditor({ instanceId, pool, loading, error, packageCo
         </button>
       </div>
       {confirmClear && (
-        <div role="alertdialog" aria-label="Confirm clear pool" className="rounded border border-amber-500/40 bg-amber-500/10 p-2 text-xs">
+        <div
+          role="alertdialog"
+          aria-label="Confirm clear pool"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setConfirmClear(false);
+            }
+          }}
+          className="rounded border border-amber-500/40 bg-amber-500/10 p-2 text-xs">
           <p className="mb-2 text-amber-300">Remove all {plural(tickets.length, "ticket", "tickets")} from the pool?</p>
           <div className="flex gap-2">
             <button
-              autoFocus
-              onClick={() => mutation.mutate({ op: "replace", tickets: [] }, { onSettled: () => setConfirmClear(false) })}
+              onClick={() => mutation.mutate({ iid: instanceId, op: "replace", tickets: [] }, { onSettled: () => setConfirmClear(false) })}
               className="rounded border border-line px-2 py-0.5 hover:bg-line"
             >
               Clear
             </button>
-            <button onClick={() => setConfirmClear(false)} className="rounded px-2 py-0.5 text-muted hover:bg-line hover:text-ink">Cancel</button>
+            <button autoFocus onClick={() => setConfirmClear(false)} className="rounded px-2 py-0.5 text-muted hover:bg-line hover:text-ink">Cancel</button>
           </div>
         </div>
       )}
@@ -125,7 +143,7 @@ export default function PoolEditor({ instanceId, pool, loading, error, packageCo
               {t.ticket}
               <button
                 aria-label={`Remove ${t.ticket}`}
-                onClick={() => mutation.mutate({ op: "remove", ticket: t.ticket })}
+                onClick={() => mutation.mutate({ iid: instanceId, op: "remove", ticket: t.ticket })}
                 disabled={mutation.isPending}
                 className="rounded p-0.5 text-muted hover:bg-panel hover:text-ink"
               >

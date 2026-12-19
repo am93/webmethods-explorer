@@ -19,23 +19,24 @@ export const useReleaseCheck = (iid: string | null, ticket: string | null) =>
     enabled: !!iid && !!ticket,
     retry: false,
     staleTime: 0,
+    refetchOnWindowFocus: false, // a heavy check: only on Check or after a pool edit
   });
 
-export type PoolChange = { op: "add"; tickets: string[] } | { op: "replace"; tickets: string[] } | { op: "remove"; ticket: string };
+/** A pool edit; it names its instance so an answer arriving after an instance switch updates the right cache. */
+export type PoolChange = { iid: string } & (
+  { op: "add"; tickets: string[] } | { op: "replace"; tickets: string[] } | { op: "remove"; ticket: string });
 
 /** Pool edits: the answer (or a refetch after DELETE) refreshes the pool; results computed on the old pool go stale. */
-export function usePoolMutation(iid: string | null) {
+export function usePoolMutation() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (c: PoolChange): Promise<PoolOut | undefined> => {
-      if (!iid) throw new Error("No instance selected");
-      if (c.op === "add") return releaseApi.addToPool(iid, c.tickets);
-      if (c.op === "replace") return releaseApi.replacePool(iid, c.tickets);
-      await releaseApi.removeFromPool(iid, c.ticket);
+      if (c.op === "add") return releaseApi.addToPool(c.iid, c.tickets);
+      if (c.op === "replace") return releaseApi.replacePool(c.iid, c.tickets);
+      await releaseApi.removeFromPool(c.iid, c.ticket);
       return undefined;
     },
-    onSuccess: async (data) => {
-      if (!iid) return;
+    onSuccess: async (data, { iid }) => {
       if (data) qc.setQueryData(releaseKeys.pool(iid), data);
       else await qc.invalidateQueries({ queryKey: releaseKeys.pool(iid) });
       await qc.invalidateQueries({ queryKey: releaseKeys.checks(iid) });
