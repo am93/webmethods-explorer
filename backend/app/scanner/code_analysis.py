@@ -242,23 +242,92 @@ def package_fingerprint(pkg_dir: Path, assets: Iterable[CodeAsset]) -> str:
     return h.hexdigest()
 
 
-def analyse_package(
-    pkg_dir: Path, assets: Iterable[CodeAsset], known: set[str]
-) -> tuple[list[CodeRef], list[str]]:
-    """Returns (references, warnings). ``assets`` are the live assets of this package."""
-    assets = list(assets)
-    by_ns: dict[str, list[CodeAsset]] = {}
-    for a in assets:
-        by_ns.setdefault(a.namespace_path, []).append(a)
-    refs: dict[tuple, CodeRef] = {}
-    lowered: dict[str, list[str]] = {}
-    for k in known:
-        lowered.setdefault(k.lower(), []).append(k)
-    folded = {k: v[0] for k, v in lowered.items() if len(v) == 1}
-    warnings: list[str] = []
-    unattributed = 0
+# --- Java sources ------------------------------------------------------------------------------------------
+# A Java service lives in a class named after its FOLDER (code/source/a/b/Util.java for folder a.b.Util); each
+# service is a method of that class named like the service. The file is tokenised once (linear: strings and
+# comments are skipped, braces are counted) to find the member bodies, so a name found inside the method of
+# one service is attributed to THAT service only. Names outside the service methods (helpers, fields) could
+# belong to any service of the class and are attributed to all of them (never less than before).
+_DELIM = re.compile(r"//|/\*|\"|'|[{}]")
+_STR = re.compile(r'"(?:\\.|[^"\\\n])*"')
+_CHR = re.compile(r"'(?:\\.|[^'\\\n])*'")
+_CALL = re.compile(r"([A-Za-z_$][\w$]*)\s*\(")
 
-    # 1) Java sources (anywhere in the package except the namespace tree)
+
+def _member_name(header: str) -> str | None:
+    """Name of the method whose header (the text before its '{') is given; None for blocks and classes."""
+    header = header[header.rfind(";") + 1 :]
+    cut = header.find("throws")
+    if cut != -1:
+        header = header[:cut]
+    found = _CALL.findall(header)
+    return found[-1] if found else None
+
+
+def java_members(text: str) -> list[tuple[str, int, int]]:
+    """(method name, start, end) of every member of the top-level class, in file order. Linear."""
+    out: list[tuple[str, int, int]] = []
+    depth = 0
+    header_start = 0
+    name: str | None = None
+    start = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        m = _DELIM.search(text, i)
+        if m is None:
+            break
+        tok, pos = m.group(), m.start()
+        if tok == "//":
+            j = text.find("\n", pos)
+            i = n if j == -1 else j + 1
+        elif tok == "/*":
+            j = text.find("*/", pos + 2)
+            i = n if j == -1 else j + 2
+        elif tok == '"':
+            mm = _STR.match(text, pos)
+            i = mm.end() if mm else pos + 1
+        elif tok == "'":
+            mm = _CHR.match(text, pos)
+            i = mm.end() if mm else pos + 1
+        elif tok == "{":
+            if depth == 1:
+                name, start = _member_name(text[header_start:pos]), pos + 1
+            elif depth == 0:
+                header_start = pos + 1
+            depth += 1
+            i = pos + 1
+        else:  # "}"
+            depth = max(0, depth - 1)
+            if depth == 1:
+                if name is not None:
+                    out.append((name, start, pos))
+                name = None
+                header_start = pos + 1
+            i = pos + 1
+    return out
+
+
+def _line_of(newlines: list[int], pos: int) -> int:
+    return bisect_right(newlines, pos - 1) + 1
+
+
+@dataclass
+class PackageAnalysis:
+    refs: list[CodeRef]
+    warnings: list[str]
+    searched: set[str]  # qualified names whose Java source / node file was read and searched
+    missing_source: set[str]  # Java services whose source file was not found or not readable
+
+
+def _is_java(a: CodeAsset) -> bool:
+    return (a.asset_type or "").lower().startswith("java")
+
+
+def _java_files(pkg_dir: Path, wanted: set[str]) -> tuple[dict[str, list[Path]], int]:
+    """Paths of the .java files whose class key is in ``wanted`` (none is opened) and the count of others."""
+    found: dict[str, list[Path]] = {}
+    other = 0
     for dirpath, dirnames, filenames in os.walk(pkg_dir, followlinks=False):
         if Path(dirpath) == pkg_dir and "ns" in dirnames:
             dirnames.remove("ns")
@@ -267,32 +336,84 @@ def analyse_package(
             if not f.lower().endswith(".java"):
                 continue
             path = Path(dirpath) / f
-            text = _read(path)
-            if text is None:
-                continue
-            rel = path.relative_to(pkg_dir)
-            hits = find_names(text, known)
-            if not hits:
-                continue
-            owners = by_ns.get(java_class_key(rel.parts), [])
-            if not owners:
-                unattributed += 1
-                continue
-            for qn, line in hits:
+            key = java_class_key(path.relative_to(pkg_dir).parts)
+            if key in wanted:
+                found.setdefault(key, []).append(path)
+            else:
+                other += 1
+    return found, other
+
+
+def analyse_package_ex(pkg_dir: Path, assets: Iterable[CodeAsset], known: set[str]) -> PackageAnalysis:
+    assets = list(assets)
+    java_by_ns: dict[str, list[CodeAsset]] = {}
+    for a in assets:
+        if _is_java(a):
+            java_by_ns.setdefault(a.namespace_path, []).append(a)
+    # A folder with a class file but no service typed "java": the type value is unverified, so every asset of
+    # the folder is treated as an owner (as before). Those are never reported as "source missing".
+    owners_by_ns = dict(java_by_ns)
+    for a in assets:
+        if not _is_java(a) and a.namespace_path not in java_by_ns:
+            owners_by_ns.setdefault(a.namespace_path, []).append(a)
+    refs: dict[tuple, CodeRef] = {}
+    lowered: dict[str, list[str]] = {}
+    for k in known:
+        lowered.setdefault(k.lower(), []).append(k)
+    folded = {k: v[0] for k, v in lowered.items() if len(v) == 1}
+    warnings: list[str] = []
+    searched: set[str] = set()
+    missing: set[str] = {a.qualified_name for owners in java_by_ns.values() for a in owners}
+
+    # 1) Java sources: only files that belong to a service folder are read at all.
+    if owners_by_ns:
+        files, other = _java_files(pkg_dir, set(owners_by_ns))
+        for key, paths in files.items():
+            owners = owners_by_ns[key]
+            by_name: dict[str, list[CodeAsset]] = {}
+            for o in owners:
+                by_name.setdefault(o.name, []).append(o)
+            for path in paths:
+                text = _read(path)
+                if text is None:
+                    continue
                 for o in owners:
-                    if qn != o.qualified_name:
-                        key = (o.qualified_name, qn, "invokes")
-                        refs.setdefault(key, CodeRef(o.qualified_name, o.asset_type, qn, "invokes",
-                                                     rel.as_posix(), line))
+                    if _is_java(o):
+                        searched.add(o.qualified_name)
+                        missing.discard(o.qualified_name)
+                hits = find_name_positions(text, known)
+                if not hits:
+                    continue
+                rel = path.relative_to(pkg_dir).as_posix()
+                newlines = [i for i, c in enumerate(text) if c == "\n"]
+                members = [(nm, a, b) for nm, a, b in java_members(text) if nm in by_name]
+                starts = [m[1] for m in members]
+                for qn, pos in hits:
+                    line = _line_of(newlines, pos)
+                    k = bisect_right(starts, pos) - 1
+                    if k >= 0 and pos < members[k][2]:
+                        targets = by_name[members[k][0]]  # inside the method of one service
+                    else:
+                        targets = owners  # helper / field / unrecognised: any service of the class may use it
+                    for o in targets:
+                        if qn != o.qualified_name:
+                            refs.setdefault((o.qualified_name, qn, "invokes"),
+                                            CodeRef(o.qualified_name, o.asset_type, qn, "invokes", rel, line))
+        if other:
+            warnings.append(
+                f"{pkg_dir.name}: {other} Java file(s) do not belong to any service folder of the package "
+                "and were not searched"
+            )
 
     # 2) node files of everything the structured parse does not read (adapter services, triggers, ...)
     for a in assets:
-        if a.skip_text:
+        if a.skip_text or _is_java(a):  # flows/documents are structural; Java services are read above
             continue
         node = pkg_dir.joinpath("ns", *[p for p in a.namespace_path.split(".") if p], a.name, "node.ndf")
         text = _read(node)
         if text is None:
             continue
+        searched.add(a.qualified_name)
         rel_path = node.relative_to(pkg_dir).as_posix()
         for qn, line in find_names(text, known):
             if qn != a.qualified_name:
@@ -310,9 +431,12 @@ def analyse_package(
                 rel = "uses_connection" if "connectionName" in before else "references"
                 refs.setdefault((a.qualified_name, qn, rel),
                                 CodeRef(a.qualified_name, a.asset_type, qn, rel, rel_path, line, IRT_FIELD))
-    if unattributed:
-        warnings.append(
-            f"{pkg_dir.name}: {unattributed} Java file(s) mention known services but could not be matched to "
-            "a service folder, so those references were not recorded"
-        )
-    return list(refs.values()), warnings
+    return PackageAnalysis(list(refs.values()), warnings, searched, missing)
+
+
+def analyse_package(
+    pkg_dir: Path, assets: Iterable[CodeAsset], known: set[str]
+) -> tuple[list[CodeRef], list[str]]:
+    """Returns (references, warnings). ``assets`` are the live assets of this package."""
+    r = analyse_package_ex(pkg_dir, assets, known)
+    return r.refs, r.warnings

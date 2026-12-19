@@ -279,7 +279,7 @@ async def test_code_scan_holds_no_database_write_lock_while_reading_files(tmp_pa
     engine, sf, iid, mgr = setup_db(tmp_path, root)
     await run(mgr, sf, iid)
     probe: list[str] = []
-    real = code_analysis.analyse_package
+    real = code_analysis.analyse_package_ex
 
     def spy(*a, **k):
         try:  # a second connection must be able to write while the analysis reads files
@@ -292,7 +292,7 @@ async def test_code_scan_holds_no_database_write_lock_while_reading_files(tmp_pa
             probe.append("locked")
         return real(*a, **k)
 
-    monkeypatch.setattr(code_analysis, "analyse_package", spy)
+    monkeypatch.setattr(code_analysis, "analyse_package_ex", spy)
     scan = await run(mgr, sf, iid, "code")
     assert scan.status == "succeeded"
     assert probe and set(probe) == {"writable"}
@@ -497,6 +497,8 @@ def test_code_scan_clears_the_not_analysed_note(tmp_path):
     w(root / "A" / "manifest.v3", manifest())
     w(root / "A" / "ns" / "a" / "jsvc" / "node.ndf",
       '<Values version="2.0"><value name="svc_type">java</value></Values>')
+    (root / "A" / "code" / "source").mkdir(parents=True)
+    (root / "A" / "code" / "source" / "a.java").write_text("public final class a { public static void jsvc() {} }")
 
     async def go():
         engine, sf, iid, mgr = setup_db(tmp_path, root, analyze_code=False)
@@ -528,6 +530,8 @@ def test_plain_scan_after_code_scan_keeps_assets_out_of_the_problem_list(tmp_pat
     w(root / "A" / "manifest.v3", manifest())
     w(root / "A" / "ns" / "a" / "jsvc" / "node.ndf",
       '<Values version="2.0"><value name="svc_type">java</value></Values>')
+    (root / "A" / "code" / "source").mkdir(parents=True)
+    (root / "A" / "code" / "source" / "a.java").write_text("public final class a { public static void jsvc() {} }")
 
     async def go():
         engine, sf, iid, mgr = setup_db(tmp_path, root, analyze_code=False)
@@ -550,3 +554,169 @@ def test_plain_scan_after_code_scan_keeps_assets_out_of_the_problem_list(tmp_pat
         engine.dispose()
 
     asyncio.run(go())
+
+
+JAVA_SRC = """package a.b;
+public final class Util {
+  static final String C = "}{ not a brace";  // } comment {
+  public static final void svcOne(IData pipeline) throws ServiceException {
+     Service.doInvoke("t.one", "x");
+     char c = '{';
+  }
+  public static final void svcTwo(IData pipeline) {
+     Service.doInvoke(NSName.create("t.two:y"), pipeline);
+  }
+  private static void helper() { Service.doInvoke("t.shared", "z"); }
+}
+"""
+
+
+def _java_tree(root):
+    from test_folder_source import manifest, w
+
+    w(root / "T" / "manifest.v3", manifest())
+    for qn in ("t.one:x", "t.two:y", "t.shared:z"):
+        ns, name = qn.split(":")
+        w(root / "T" / "ns" / ns.replace(".", "/") / name / "node.ndf",
+          '<Values version="2.0"><value name="svc_type">java</value></Values>')
+    w(root / "J" / "manifest.v3", manifest())
+    for name in ("svcOne", "svcTwo", "svcMissing"):
+        w(root / "J" / "ns" / "a" / "b" / "Util" / name / "node.ndf",
+          '<Values version="2.0"><value name="svc_type">java</value></Values>')
+    (root / "J" / "code" / "source" / "a" / "b").mkdir(parents=True)
+    (root / "J" / "code" / "source" / "a" / "b" / "Util.java").write_text(JAVA_SRC)
+    (root / "J" / "code" / "source" / "unrelated").mkdir()
+    (root / "J" / "code" / "source" / "unrelated" / "Other.java").write_text("class Other {}")
+
+
+def test_java_dependencies_are_attributed_per_service_method():
+    import tempfile
+    from pathlib import Path
+
+    from app.scanner.code_analysis import CodeAsset, analyse_package_ex
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        _java_tree(root)
+        known = {"t.one:x", "t.two:y", "t.shared:z"}
+        assets = [CodeAsset(f"a.b.Util:{n}", "java", "a.b.Util", n, False) for n in ("svcOne", "svcTwo", "svcMissing")]
+        r = analyse_package_ex(root / "J", assets, known)
+    edges = {(x.owner_qualified_name, x.target_qualified_name) for x in r.refs}
+    assert ("a.b.Util:svcOne", "t.one:x") in edges and ("a.b.Util:svcTwo", "t.one:x") not in edges
+    assert ("a.b.Util:svcTwo", "t.two:y") in edges and ("a.b.Util:svcOne", "t.two:y") not in edges
+    # a helper's call could belong to any service of the class: attributed to all of them
+    assert {o for o, t in edges if t == "t.shared:z"} == {"a.b.Util:svcOne", "a.b.Util:svcTwo", "a.b.Util:svcMissing"}
+    assert all(x.relationship_type == "invokes" for x in r.refs)
+    # the class file was read, so all three services count as searched; the unrelated file was not read at all
+    assert r.searched == {"a.b.Util:svcOne", "a.b.Util:svcTwo", "a.b.Util:svcMissing"} and not r.missing_source
+    assert any("1 Java file(s) do not belong" in x for x in r.warnings)
+
+
+def test_java_service_without_source_keeps_a_specific_note_and_scanned_ones_lose_it(tmp_path):
+    import asyncio
+
+    from sqlalchemy import select
+
+    from app.database.models import Asset
+
+    root = tmp_path / "P"
+    _java_tree(root)  # package J has the class file; package T's Java services have no source at all
+
+    async def go():
+        engine, sf, iid, mgr = setup_db(tmp_path, root, analyze_code=False)
+
+        def notes():
+            with sf() as s:
+                return {a.qualified_name: a.references_error for a in s.scalars(select(Asset))}
+
+        sid = await mgr.start(iid, "full")
+        await mgr.wait(sid)
+        got = notes()
+        assert "not analysed" in got["a.b.Util:svcOne"] and "not analysed" in got["t.one:x"]  # nothing searched yet
+
+        for kind in ("code", "full", "incremental"):  # a later plain scan must keep both outcomes
+            sid = await mgr.start(iid, kind)
+            await mgr.wait(sid)
+            got = notes()
+            for qn in ("a.b.Util:svcOne", "a.b.Util:svcTwo", "a.b.Util:svcMissing"):
+                assert got[qn] is None, (kind, qn)  # the source was read: no warning any more
+            for qn in ("t.one:x", "t.two:y", "t.shared:z"):
+                assert got[qn] is not None and "Java source file not found" in got[qn], (kind, qn)
+        engine.dispose()
+
+    asyncio.run(go())
+
+
+def test_parallel_code_scan_matches_sequential(tmp_path):
+    import asyncio
+
+    from sqlalchemy import select
+
+    from app.database.models import Dependency
+
+    root = tmp_path / "P"
+    _java_tree(root)
+    for p in range(10):  # more packages so several workers are really in flight
+        for q in (1, 2):
+            from test_folder_source import manifest, w
+
+            w(root / f"X{p}" / "manifest.v3", manifest())
+            w(root / f"X{p}" / "ns" / "x" / "Cls" / f"m{q}" / "node.ndf",
+              '<Values version="2.0"><value name="svc_type">java</value></Values>')
+        (root / f"X{p}" / "code" / "source" / "x").mkdir(parents=True)
+        (root / f"X{p}" / "code" / "source" / "x" / "Cls.java").write_text(
+            'class Cls { void m1() { c("t.one", "x"); } void m2() { c("t.two", "y"); } }')
+
+    async def edges(workers):
+        engine, sf, iid, mgr = setup_db(tmp_path / f"w{workers}", root, concurrency=workers)
+        sid = await mgr.start(iid, "full")
+        await mgr.wait(sid)
+        sid = await mgr.start(iid, "code")
+        await mgr.wait(sid)
+        with sf() as s:
+            out = sorted((d.source_package, d.relationship_type, d.evidence["file"], d.evidence["line"])
+                         for d in s.scalars(select(Dependency).where(Dependency.discovery_method == "inferred")))
+        engine.dispose()
+        return out
+
+    (tmp_path / "w1").mkdir()
+    (tmp_path / "w8").mkdir()
+    one, many = asyncio.run(edges(1)), asyncio.run(edges(8))
+    assert one and one == many
+
+
+def test_unowned_java_files_are_never_opened(tmp_path, monkeypatch):
+    import app.scanner.code_analysis as ca
+    from app.scanner.code_analysis import CodeAsset, analyse_package_ex
+
+    root = tmp_path / "J"
+    (root / "code" / "source" / "a").mkdir(parents=True)
+    (root / "code" / "source" / "a" / "Mine.java").write_text("class Mine {}")
+    for i in range(50):
+        (root / "code" / "source" / "a" / f"Other{i}.java").write_text("class O {}")
+    opened: list[str] = []
+    real = ca._read
+    monkeypatch.setattr(ca, "_read", lambda p: (opened.append(p.name), real(p))[1])
+    r = analyse_package_ex(root, [CodeAsset("a.Mine:svc", "java", "a.Mine", "svc", False)], {"a.Mine:svc"})
+    assert opened == ["Mine.java"] and r.searched == {"a.Mine:svc"}
+
+
+def test_java_tokeniser_is_linear_on_pathological_files():
+    import time
+
+    from app.scanner.code_analysis import find_name_positions, java_members
+
+    blobs = [
+        "/*" * 1_000_000,  # many unterminated comment openers
+        '"' * 2_000_000,  # unterminated strings
+        "'" * 2_000_000,
+        "{" * 2_000_000,
+        "class A {" + "void m(){ }" * 300_000 + "}",
+        "}" * 2_000_000,
+        "a(" * 1_000_000,
+    ]
+    t = time.time()
+    for b in blobs:
+        java_members(b)
+        find_name_positions(b, {"a:b"})
+    assert time.time() - t < 20
