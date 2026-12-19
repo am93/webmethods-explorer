@@ -11,7 +11,7 @@ import { normalizeTicket } from "./tickets";
 /**
  * Packages and asset counts carrying each known mock ticket. Checking XYZ-1234 against the initial pool gives a
  * graph with every state: affected pool packages, several not affected ones (grayed out), a new-ticket-only package
- * (NotifyPkg) with edges both ways, and a package with more than three pool tickets (OrderPkg).
+ * (NotifyPkg) with edges both ways (to and from BillingPkg), and a package with more than three pool tickets (OrderPkg).
  */
 const TICKETS: Record<string, { assets: number; packages: string[] }> = {
   "XYZ-1234": { assets: 4, packages: ["OrderPkg", "CommonPkg", "NotifyPkg"] },
@@ -56,6 +56,8 @@ const FINDINGS_1234: Finding[] = [
   { kind: "shared_package", package: "CommonPkg", entity: logEvent, other: null, pool_tickets: ["XYZ-2100"], relationship_type: null, direction: null },
   { kind: "depends_on_pool_entity", package: "NotifyPkg", entity: sendMail, other: other("DbAdapterPkg", "db.services:insertOrder", ["XYZ-2000"]),
     pool_tickets: ["XYZ-2000"], relationship_type: "references", direction: "uses" },
+  { kind: "depends_on_pool_package", package: "NotifyPkg", entity: sendMail, other: other("BillingPkg", "billing.api:postInvoice", []),
+    pool_tickets: ["XYZ-2200"], relationship_type: "references", direction: "uses" },
   { kind: "used_by_pool_entity", package: "NotifyPkg", entity: sendMail, other: other("BillingPkg", "billing.jobs:sendReminders", ["XYZ-2200"]),
     pool_tickets: ["XYZ-2200"], relationship_type: "invokes", direction: "used_by" },
 ].map((f) => ({ ...f, severity: SEVERITY[f.kind as FindingKind] }) as Finding);

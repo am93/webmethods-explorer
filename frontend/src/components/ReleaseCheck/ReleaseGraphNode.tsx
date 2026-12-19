@@ -60,8 +60,9 @@ export const ReleasePackageNode = memo(function ReleasePackageNode({ data }: Nod
       onKeyDown={onKeyDown}
       title={enabled ? `${node.package}: ${selected ? "click to clear the filter" : "click to show its findings"}` : `${node.package}: not affected by the new ticket`}
       style={enabled ? undefined : { opacity: +tokens.dimOpacity }}
-      className={`flex h-full w-full flex-col justify-center gap-1 rounded-md px-2.5 py-1.5 text-xs focus:outline-none ${STATE_CLASS[node.state]} ${
-        enabled ? "cursor-pointer hover:bg-accent/25 focus-visible:ring-2 focus-visible:ring-accent" : "cursor-default"
+      // Selected = accent ring; keyboard focus = a separate dashed outline further out, so both can show at once.
+      className={`flex h-full w-full flex-col justify-center gap-1 rounded-md px-2.5 py-1.5 text-xs ${STATE_CLASS[node.state]} ${
+        enabled ? "cursor-pointer hover:bg-accent/25 focus-visible:outline-2 focus-visible:outline-dashed focus-visible:outline-offset-4 focus-visible:outline-ink" : "cursor-default"
       } ${selected ? "shadow-lg ring-2 ring-accent ring-offset-2 ring-offset-surface" : ""}`}
     >
       <Handle type="target" position={Position.Left} isConnectable={false} className={HANDLE} />

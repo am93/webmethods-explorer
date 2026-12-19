@@ -16,6 +16,9 @@ test("?mockRelease=1: XYZ-1234 against the initial pool shows every graph state 
   expect(kinds).toEqual(new Set(["depends_on", "used_by"]));
   const ids = new Set(r.graph.nodes.map((n) => n.id));
   for (const e of r.graph.edges) expect(ids.has(e.source) && ids.has(e.target)).toBe(true);
+  // a package pair with edges both ways (NotifyPkg uses BillingPkg, BillingPkg uses NotifyPkg)
+  const has = (a: string, b: string) => r.graph.edges.some((e) => e.source === `pkg:${a}` && e.target === `pkg:${b}`);
+  expect(has("NotifyPkg", "BillingPkg") && has("BillingPkg", "NotifyPkg")).toBe(true);
   // dimmed packages take part in no edge
   const dimmed = new Set(r.graph.nodes.filter((n) => n.state === "dimmed").map((n) => n.id));
   expect(r.graph.edges.some((e) => dimmed.has(e.source) || dimmed.has(e.target))).toBe(false);

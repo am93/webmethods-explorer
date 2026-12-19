@@ -132,3 +132,22 @@ test("no pool packages: a clear message instead of an empty canvas", () => {
   expect(screen.getByRole("status")).toHaveTextContent(/No pool packages to show/);
   expect(screen.queryByTestId("release-graph")).toBeNull();
 });
+
+test("tab order follows the layout: connected packages first, then the grid (affected, new, not affected)", async () => {
+  const graph = {
+    nodes: [node("Zulu", "dimmed"), node("Solo", "match"), node("Alpha", "match"), node("Fresh", "new", [], 2), node("Able", "dimmed")],
+    edges: [{ source: "pkg:Fresh", target: "pkg:Alpha", kind: "depends_on_pool_entity", count: 2 }] as ReleaseGEdge[],
+  };
+  renderGraph(null, graph);
+  await waitFor(() => expect(screen.getAllByTestId("release-node")).toHaveLength(5));
+  const order = screen.getAllByTestId("release-node").map((n) => n.getAttribute("aria-label")!.split(",")[0]);
+  expect(order).toEqual(["Package Fresh", "Package Alpha", "Package Solo", "Package Able", "Package Zulu"]);
+});
+
+test("focus and selection look different; React Flow's move/delete hints are replaced", async () => {
+  renderGraph("Alpha");
+  const alpha = await nodeOf("Alpha");
+  expect(alpha).toHaveClass("ring-2", "focus-visible:outline-dashed", "focus-visible:outline-offset-4");
+  expect(document.body.textContent).not.toMatch(/move the node|remove it/);
+  expect(document.body.textContent).toMatch(/press Enter or Space to show their findings in the list/);
+});
