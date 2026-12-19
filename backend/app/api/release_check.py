@@ -1,0 +1,72 @@
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException, Response
+from pydantic import BaseModel, Field
+
+from app.api.deps import SessionDep
+from app.database import repository as repo
+from app.services import release_check as svc
+
+router = APIRouter(prefix="/api/instances/{iid}/ticket-pool", tags=["release-check"])
+
+
+class PoolTicketOut(BaseModel):
+    ticket: str
+    asset_count: int
+    package_count: int
+
+
+class PoolOut(BaseModel):
+    tickets: list[PoolTicketOut]
+    total: int
+    max_tickets: int = svc.MAX_POOL
+
+
+class PoolIn(BaseModel):
+    # Entries are validated by the service so that the message can name the first bad one.
+    tickets: Annotated[list[str], Field(max_length=2000)]
+
+
+def _inst(s: SessionDep, iid: str) -> None:
+    if repo.get_instance(s, iid) is None:
+        raise HTTPException(404, "Instance not found")
+
+
+def _out(s: SessionDep, iid: str) -> PoolOut:
+    items = svc.pool_tickets_with_counts(s, iid)
+    return PoolOut(tickets=[PoolTicketOut(**i) for i in items], total=len(items))
+
+
+@router.get("", response_model=PoolOut)
+def get_pool(iid: str, s: SessionDep):
+    _inst(s, iid)
+    return _out(s, iid)
+
+
+@router.put("", response_model=PoolOut)
+def replace_pool(iid: str, body: PoolIn, s: SessionDep):
+    _inst(s, iid)
+    try:
+        svc.replace_pool(s, iid, body.tickets)
+    except svc.PoolError as e:
+        raise HTTPException(422, str(e)) from e
+    return _out(s, iid)
+
+
+@router.post("", response_model=PoolOut)
+def add_to_pool(iid: str, body: PoolIn, s: SessionDep):
+    _inst(s, iid)
+    try:
+        svc.add_to_pool(s, iid, body.tickets)
+    except svc.PoolError as e:
+        raise HTTPException(422, str(e)) from e
+    return _out(s, iid)
+
+
+@router.delete("/{ticket}", status_code=204)
+def remove_from_pool(iid: str, ticket: str, s: SessionDep):
+    _inst(s, iid)
+    svc.remove_from_pool(s, iid, ticket[:64])
+    return Response(status_code=204)

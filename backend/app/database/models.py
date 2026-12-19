@@ -121,6 +121,18 @@ class AssetTicket(Base):
     ticket: Mapped[str] = mapped_column(String(64), primary_key=True)
 
 
+class TicketPoolEntry(Base):
+    """A reference ticket of the release check (one pool per instance, see app/services/release_check.py)."""
+
+    __tablename__ = "ticket_pool"
+
+    instance_id: Mapped[str] = mapped_column(
+        ForeignKey("integration_server_instance.id", ondelete="CASCADE"), primary_key=True
+    )
+    ticket: Mapped[str] = mapped_column(String(64), primary_key=True)
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Scan(Base):
     __tablename__ = "scan"
 

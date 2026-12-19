@@ -76,6 +76,13 @@ Credentials are never returned.
 - `GET/PUT /settings` -> `{scheduled_scan:{enabled,interval_minutes,kind}, data_dir, ...}` (only whitelisted keys)
 - `POST /backup` -> `{file,size,created_at}` · `GET /backups` -> list · `POST /backup/restore {file}` stages restore applied at next startup (filename only, path-traversal safe)
 
+## Release check – ticket pool (`/api/instances/{iid}/ticket-pool`)
+One pool of reference tickets (the tickets currently in a release) per instance, stored server-side, at most 200.
+`PoolOut {tickets:[{ticket,asset_count,package_count}], total, max_tickets}` sorted by ticket; the counts are non-removed assets / distinct packages carrying the ticket (`0` = no assets found with that ticket; the UI warns).
+- `GET` -> PoolOut · `PUT {tickets:[str]}` replaces the pool · `POST {tickets:[str]}` adds · `DELETE /{ticket}` removes one -> `204` (idempotent: an absent ticket is not an error). Unknown instance -> `404`.
+- Entries are trimmed, upper-cased and de-duplicated; each must match `[A-Za-z][A-Za-z0-9]*-[0-9]{1,12}` (ASCII). Otherwise `422` with a message naming the first invalid entry; more than 200 distinct tickets -> `422`. Nothing is changed on error.
+- Changes are state-changing requests and need the `X-Requested-With` header (see below). The pool is deleted with its instance.
+
 ## Request guard (security)
 
 Every request must have a loopback `Host` (`127.0.0.1`, `localhost`, `[::1]`); a foreign/`null` `Origin` gets `403`.
