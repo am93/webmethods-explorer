@@ -14,7 +14,7 @@ def test_health_and_version(client):
 def test_database_initialised_with_fts(client, paths):
     assert paths.database_file.is_file()
     s = client.get("/api/database/status").json()
-    assert s["schema_revision"] == "0003"
+    assert s["schema_revision"] == "0004"
     assert set(s["counts"]) >= {"asset", "dependency", "scan"}
 
 

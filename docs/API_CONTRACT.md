@@ -62,3 +62,10 @@ Credentials are never returned.
 - `POST /export/graph?format=json|graphml` body = GraphRequest -> file
 - `GET/PUT /settings` -> `{scheduled_scan:{enabled,interval_minutes,kind}, data_dir, ...}` (only whitelisted keys)
 - `POST /backup` -> `{file,size,created_at}` · `GET /backups` -> list · `POST /backup/restore {file}` stages restore applied at next startup (filename only, path-traversal safe)
+
+## Request guard (security)
+
+Every request must have a loopback `Host` (`127.0.0.1`, `localhost`, `[::1]`); a foreign/`null` `Origin` gets `403`.
+Every non-GET/HEAD/OPTIONS request under `/api` must send `X-Requested-With: wm-explorer` (else `403`). `/docs` and
+`/redoc` are not served. `AssetDetail.raw.node` never contains secret-looking values or the `IRTNODE_PROPERTY` blob.
+See `docs/SECURITY.md`.

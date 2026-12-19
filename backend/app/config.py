@@ -11,6 +11,10 @@ class Settings(BaseSettings):
     port: int = 8000
     open_browser: bool = True
     log_level: str = "INFO"
+    # Exposing the (login-less) API beyond this computer must be asked for explicitly; extra Host names
+    # (comma separated) are then accepted by the Host check.
+    allow_remote: bool = False
+    allowed_hosts: str = ""
 
 
 def get_settings() -> Settings:

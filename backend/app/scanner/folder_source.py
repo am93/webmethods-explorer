@@ -49,6 +49,7 @@ from app.scanner.inventory_source import (
     RawEntry,
     SourceError,
 )
+from app.security import sanitize_node_values
 
 MAX_FILE_BYTES = 50 * 1024 * 1024
 NODE_FILE, FLOW_FILE, FOLDER_FILE, MANIFEST = "node.ndf", "flow.xml", "node.idf", "manifest.v3"
@@ -166,11 +167,46 @@ def _load_xml(path: str, name: str, is_symlink: bool | None, stats: ReadStats) -
         return _Loaded(error=f"{name}: cannot read ({type(exc).__name__})")
 
 
+MAX_XML_DEPTH = 100  # real webMethods files nest a few dozen levels at most
+MAX_XML_ELEMENTS = 3_000_000
+
+
+class _TooComplex(Exception):
+    pass
+
+
+class _LimitedBuilder(ET.TreeBuilder):
+    """TreeBuilder that refuses absurdly deep or large documents (a 10 MB chain of nested elements needs
+    more than 1 GB of memory otherwise)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._depth = 0
+        self._count = 0
+
+    def start(self, tag, attrs):
+        self._depth += 1
+        self._count += 1
+        if self._depth > MAX_XML_DEPTH:
+            raise _TooComplex(f"XML nested deeper than {MAX_XML_DEPTH} levels, not parsed")
+        if self._count > MAX_XML_ELEMENTS:
+            raise _TooComplex(f"XML with more than {MAX_XML_ELEMENTS} elements, not parsed")
+        return super().start(tag, attrs)
+
+    def end(self, tag):
+        self._depth -= 1
+        return super().end(tag)
+
+
 def _parse_loaded(data: bytes, digest: str, name: str) -> _Loaded:
     if _has_dtd(data):  # no DTD / entity expansion (XXE, billion laughs) in anything we parse
         return _Loaded(digest=digest, error=f"{name}: DOCTYPE/ENTITY declarations are not accepted")
     try:
-        return _Loaded(root=ET.fromstring(data), digest=digest)
+        parser = ET.XMLParser(target=_LimitedBuilder())
+        parser.feed(data)
+        return _Loaded(root=parser.close(), digest=digest)
+    except _TooComplex as exc:
+        return _Loaded(digest=digest, error=f"{name}: {exc}")
     except ET.ParseError as exc:
         return _Loaded(digest=digest, error=f"{name}: not well-formed XML ({exc})")
 
@@ -410,7 +446,7 @@ class FolderInventorySource:
         ra.display_name = parts[-1]
         ra.description = vals.get("node_comment") or None
         ra.raw = {
-            "node": {k: v for k, v in vals.items() if v is not None},
+            "node": sanitize_node_values({k: v for k, v in vals.items() if v is not None}),
             "files": digests,
         }
         seen: set[tuple[str, str]] = set()
