@@ -514,3 +514,39 @@ def test_code_scan_clears_the_not_analysed_note(tmp_path):
         engine.dispose()
 
     asyncio.run(go())
+
+
+def test_plain_scan_after_code_scan_keeps_assets_out_of_the_problem_list(tmp_path):
+    import asyncio
+
+    from sqlalchemy import select
+    from test_folder_source import manifest, w
+
+    from app.database.models import Asset, Package
+
+    root = tmp_path / "P"
+    w(root / "A" / "manifest.v3", manifest())
+    w(root / "A" / "ns" / "a" / "jsvc" / "node.ndf",
+      '<Values version="2.0"><value name="svc_type">java</value></Values>')
+
+    async def go():
+        engine, sf, iid, mgr = setup_db(tmp_path, root, analyze_code=False)
+
+        def state():
+            with sf() as s:
+                note = s.scalar(select(Asset.references_error).where(Asset.qualified_name == "a:jsvc"))
+                raw = s.scalar(select(Package.raw).where(Package.name == "A"))
+                return note, (raw or {}).get("code_scan")
+
+        for kind in ("full", "code", "full", "incremental"):
+            sid = await mgr.start(iid, kind)
+            await mgr.wait(sid)
+            note, fp = state()
+            if kind == "full" and fp is None:
+                assert note is not None  # never code-searched: the gap is real
+            else:
+                assert note is None, kind  # searched once: later plain scans must not flag it again
+                assert fp is not None, kind  # and the incremental fingerprint survives them
+        engine.dispose()
+
+    asyncio.run(go())

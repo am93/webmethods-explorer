@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.services.scan_config import MAX_CONCURRENCY, MIN_CONCURRENCY, is_valid_concurrency
+
 MAX_LIMIT = 500
 
 
@@ -30,6 +32,12 @@ class InstanceIn(BaseModel):
     @model_validator(mode="after")
     def _folder_needs_path(self) -> InstanceIn:
         cfg = self.scan_config
+        if cfg.get("concurrency") is None:
+            cfg.pop("concurrency", None)  # absent / null -> default (see services/scan_config.py)
+        elif not is_valid_concurrency(cfg["concurrency"]):
+            raise ValueError(
+                f"scan_config.concurrency must be a whole number from {MIN_CONCURRENCY} to {MAX_CONCURRENCY}"
+            )
         if cfg.get("source") in (None, "", "folder"):
             cfg["source"] = "folder"
             if not str(cfg.get("folder_path") or "").strip():

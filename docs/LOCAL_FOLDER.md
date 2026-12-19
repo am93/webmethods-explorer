@@ -8,6 +8,30 @@ The `Packages` folder (every sub-folder that contains a `manifest.v3` is a packa
 Example (Windows): `D:\Dev\00_integration_server_repo\Integration%20Server\SoftwareAG\assets\IS\Packages`.
 Scan *only* / *Skip* package patterns (e.g. `Wm*`) work here too.
 
+## Parallel packages (`scan_config.concurrency`, 1-16, default 4)
+The instance form has a numeric field **Parallel packages**. Several packages are read and parsed at the same time;
+more is faster on SSDs and network drives with many small files, but uses more disk and CPU. Use **1** if the disk is
+slow or antivirus makes scanning unstable. A missing or invalid stored value means 4 (existing instances therefore
+scan with 4 after an upgrade); the API answers 422 for a new value that is not a whole number from 1 to 16.
+The result of a scan does not depend on the setting (same assets, dependencies, errors and counters; only the order
+of insertion differs).
+
+Safety rules: files are read and parsed with no database transaction open; the per-package writes of a scan go through
+one lock (one writer at a time; the later stages - dependencies, code search, removal - run after all packages and
+rely on SQLite `busy_timeout` 30 s as a second line of defence), per-package results are merged
+in listing order after all packages finished, and dependency refresh, code search and removal marking run only after
+the last package finished. **Cancel** stops all packages in flight after their current step; packages already saved
+stay, nothing is marked removed.
+
+## Reading files and timing
+Every `node.ndf` / `flow.xml` is opened **once** per scan: the sha256 stored as checksum, the DOCTYPE/ENTITY check and the
+XML parse all use the same bytes (digests are identical to the former two-read code, so existing databases do not see
+every asset as changed). Symbolic links are still refused. The optional code search still reads Java sources and
+`node.ndf` files separately (it is a different stage and is never given cached contents, to keep memory bounded).
+Each scan records where its time went (`progress.timing` in the scan API; shown as "Timing: ..." in the Scans dialog and
+logged at INFO in `logs/explorer.log` with counts only): listing, read+parse (sum over packages and elapsed time),
+saving, dependency refresh, code search, removal marking, files opened and bytes read.
+
 ## File formats read (seen in real IS 11.1 files; see `backend/app/scanner/folder_source.py`)
 | File | Meaning | Used for |
 |---|---|---|

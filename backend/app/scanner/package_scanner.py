@@ -48,7 +48,10 @@ async def fetch_package(
     assets = await guard(lambda: source.list_package_assets(package, skip), f"assets:{package}")
     adapters, warns = await fetch_adapter_assets(source, package, guard)
     out.warnings.extend(("api", w) for w in warns)
-    out.warnings.extend(("extraction", w) for w in source.drain_warnings())
+    # With several packages in flight a global drain could hand package B's warnings to package A:
+    # sources that can attribute warnings per package say so with ``drain_package_warnings``.
+    drain = getattr(source, "drain_package_warnings", None)
+    out.warnings.extend(("extraction", w) for w in (drain(package) if drain else source.drain_warnings()))
     seen: dict[AssetKey, RawAsset] = {}
     for ra in [*assets, *adapters]:
         ra = prepare_asset(ra, package)
