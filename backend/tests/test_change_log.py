@@ -157,3 +157,72 @@ def test_migration_backfills_from_stored_descriptions(client):
         dates = {a.name: a.last_change_date for a in s.scalars(select(Asset))}
         assert dates == {"a": date(2026, 6, 1), "b": date(2025, 1, 1), "c": None, "d": None}
         assert all(t.instance_id for t in s.scalars(select(AssetTicket)))
+
+
+def test_migration_backfill_does_not_fire_fts_triggers_and_restores_them(client):
+    sf = client.app.state.session_factory
+    with sf() as s:
+        inst = IntegrationServerInstance(name="A", host="a", port=1, username="u")
+        s.add(inst)
+        s.flush()
+        for i in range(30):
+            s.add(Asset(instance_id=inst.id, package_name="P", qualified_name=f"x:n{i}", namespace_path="x",
+                        name=f"n{i}", asset_type="flow", description=f"2026-05-0{i % 9 + 1}: u: XYZ-{i}: x"))
+        s.commit()
+    engine = client.app.state.engine
+    with engine.connect() as c:
+        fts_tables = [t for t in ("asset_fts", "asset_fts_trigram")
+                      if c.execute(text("SELECT 1 FROM sqlite_master WHERE name = :n"), {"n": t}).first()]
+    trigger_sql = "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'asset_fts%' ORDER BY name"
+
+    def snapshot(c):
+        return [c.execute(text(f"SELECT count(*), sum(length(block)) FROM {t}_data")).one() for t in fts_tables]
+
+    with engine.begin() as c:
+        c.execute(text("DROP TABLE asset_ticket"))
+        c.execute(text("ALTER TABLE asset DROP COLUMN last_change_date"))
+        c.execute(text("UPDATE alembic_version SET version_num = '0004'"))
+        triggers_before = c.execute(text(trigger_sql)).all()
+        fts_before = snapshot(c)
+    assert any(name.endswith("_au") for name, _ in triggers_before)
+    run_migrations(engine)
+    with engine.begin() as c:
+        # the backfill updated every row, yet the FTS index was not rewritten (its triggers were off meanwhile)
+        assert c.execute(text("SELECT count(*) FROM asset WHERE last_change_date IS NOT NULL")).scalar() == 30
+        assert snapshot(c) == fts_before
+        # the update triggers are back, identical, and still keep the index in step
+        assert c.execute(text(trigger_sql)).all() == triggers_before
+        c.execute(text("UPDATE asset SET name = 'zzrenamedzz' WHERE name = 'n3'"))
+        for t in fts_tables:
+            hits = c.execute(text(f"SELECT count(*) FROM {t} WHERE {t} MATCH 'zzrenamedzz'")).scalar()
+            assert hits == 1, t
+            c.execute(text(f"INSERT INTO {t}({t}) VALUES ('integrity-check')"))
+
+
+def test_migration_restores_fts_triggers_when_backfill_fails(client, monkeypatch):
+    import app.scanner.change_log as change_log
+
+    sf = client.app.state.session_factory
+    with sf() as s:
+        inst = IntegrationServerInstance(name="A", host="a", port=1, username="u")
+        s.add(inst)
+        s.flush()
+        s.add(Asset(instance_id=inst.id, package_name="P", qualified_name="x:a", namespace_path="x", name="a",
+                    asset_type="flow", description="2026-05-01: u: XYZ-1: x"))
+        s.commit()
+    engine = client.app.state.engine
+    trigger_sql = "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'asset_fts%' ORDER BY name"
+    with engine.begin() as c:
+        c.execute(text("DROP TABLE asset_ticket"))
+        c.execute(text("ALTER TABLE asset DROP COLUMN last_change_date"))
+        c.execute(text("UPDATE alembic_version SET version_num = '0004'"))
+        before = c.execute(text(trigger_sql)).all()
+
+    def boom(_desc):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(change_log, "parse_change_log", boom)
+    with pytest.raises(RuntimeError, match="boom"):
+        run_migrations(engine)
+    with engine.connect() as c:
+        assert c.execute(text(trigger_sql)).all() == before

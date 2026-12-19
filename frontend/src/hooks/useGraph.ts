@@ -74,13 +74,32 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
     return () => { alive = false; };
   }, [idSig, layoutDir, layoutTick]);
 
+  const extraKey = (extraReferences ?? []).join("|");
+  const references = useMemo(() => {
+    const own = (selKey ? selKey.split("|") : []).filter((s) => s.startsWith("pkg:")).map((s) => s.slice(4));
+    return [...new Set([...own, ...(extraKey ? extraKey.split("|") : [])])];
+  }, [selKey, extraKey]);
+
+  /**
+   * Seeds to look up a package's neighbours with. A package that is on the graph only through `ticket:` seeds is
+   * looked up with those seeds, so only its ticketed entities count (as in the main graph); a plain `pkg:` seed of the
+   * same package wins and the whole package is used.
+   */
+  const packageLookupSeeds = useCallback((name: string): string[] => {
+    const sel = selKey ? selKey.split("|") : [];
+    const ticketOnly = !sel.includes(`pkg:${name}`) && (extraKey ? extraKey.split("|") : []).includes(name);
+    const tickets = sel.filter((s) => s.startsWith("ticket:"));
+    return ticketOnly && tickets.length ? tickets : [name];
+  }, [selKey, extraKey]);
+
   /** Fetch neighbours of one node and merge them in (never replaces). */
   const expandNeighbors = useCallback(async (node: GraphNode, direction: GraphDirection) => {
+    // Asset nodes are explicit entity seeds (no ticket restriction applies); packages use their lookup seeds.
     const isPkg = node.kind === "package";
-    const seed = isPkg ? pkgName(node) : node.asset_id;
-    if (!seed) return;
+    const seeds = isPkg ? packageLookupSeeds(pkgName(node)) : node.asset_id ? [node.asset_id] : [];
+    if (!seeds.length) return;
     const req = buildRequest(instanceId ?? "mock", [], state, {
-      level: isPkg ? "package" : "entity", seeds: [seed], direction, depth: 1,
+      level: isPkg ? "package" : "entity", seeds, direction, depth: 1,
     });
     setLoading(true);
     try {
@@ -90,22 +109,17 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
     } finally {
       setLoading(false);
     }
-  }, [instanceId, run, state]);
-
-  const extraKey = (extraReferences ?? []).join("|");
-  const references = useMemo(() => {
-    const own = (selKey ? selKey.split("|") : []).filter((s) => s.startsWith("pkg:")).map((s) => s.slice(4));
-    return [...new Set([...own, ...(extraKey ? extraKey.split("|") : [])])];
-  }, [selKey, extraKey]);
+  }, [instanceId, packageLookupSeeds, run, state]);
 
   /** "Expand outgoing/incoming" on a package: show only the entities of its neighbours that relate to it. */
   const expandRelated = useCallback(async (node: GraphNode, direction: "outgoing" | "incoming") => {
     const anchor = pkgName(node);
     setLoading(true);
     try {
-      // Look the neighbours up first so packages that are not on the graph yet are found too.
+      // Look the neighbours up first so packages that are not on the graph yet are found too. A ticket package is
+      // looked up with its ticket seeds (relatedEntries below keeps only the anchor's neighbours).
       const found = await run(buildRequest(instanceId ?? "mock", [], { ...state, related: [] }, {
-        level: "package", seeds: [anchor], direction, depth: 1,
+        level: "package", seeds: packageLookupSeeds(anchor), direction, depth: 1,
       }));
       const entries = relatedEntries([...Object.values(state.edges), ...found.edges], anchor, direction);
       if (!entries.length) setError(`No ${direction} dependencies of ${anchor} found.`);
@@ -115,7 +129,7 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
     } finally {
       setLoading(false);
     }
-  }, [instanceId, run, state]);
+  }, [instanceId, packageLookupSeeds, run, state]);
 
   const collapseRelated = useCallback((name: string, direction?: "outgoing" | "incoming") => {
     dispatch({

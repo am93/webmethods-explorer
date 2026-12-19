@@ -62,10 +62,10 @@ and `XYZ-1234` are the same ticket).
 * **Graph**: with a ticket filter set, *Add all packages with this ticket to graph* adds every such package as a
   package-level seed (`ticket:<T>`). Only the assets carrying that ticket count as references of those packages, so
   the graph shows how the change's entities depend on each other and on others, not the whole packages.
-* **Existing data**: assets stored before this feature are filled by migration 0005 from the comment already stored in
-  their `raw` data, so no rescan is needed. A rescan replaces an asset's tickets and date with what its comment says now.
-* **Known limits**: package coverage numbers stay package-wide; *expand outgoing/incoming* on a ticket package is looked
-  up without the ticket (it uses the whole package).
+* **Existing data**: assets stored before this feature are filled by migration 0005 from the comment already stored as
+  their description (`asset.description`), so no rescan is needed. A rescan replaces an asset's tickets and date with
+  what its comment says now.
+* **Known limits**: package coverage numbers stay package-wide.
 
 ## Honest limits
 * Dependencies are **static** (read from files, confidence `static`), not server-reported. References to assets that are

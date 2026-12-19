@@ -11,8 +11,14 @@ down_revision = "0004"
 branch_labels = None
 depends_on = None
 
+# The AFTER UPDATE triggers of the FTS index (migration 0002; the trigram one may not exist). The backfill only
+# sets last_change_date, which is not indexed, so they are switched off meanwhile: firing them rewrote the index
+# for every row (about 32 s per 100k assets).
+FTS_UPDATE_TRIGGERS = ("asset_fts_au", "asset_fts_trigram_au")
+
 
 def upgrade() -> None:
+    # Importing app code in a migration is intentional: the backfill must parse exactly like the scanner does.
     from app.scanner.change_log import parse_change_log
 
     insp = sa.inspect(op.get_bind())  # idempotent: a test (or a restored backup) may re-run it
@@ -29,6 +35,22 @@ def upgrade() -> None:
     op.create_index("ix_asset_ticket_instance_ticket", "asset_ticket", ["instance_id", "ticket"])
 
     conn = op.get_bind()
+    # Recreated from their own stored SQL, so they come back identical (also when the backfill raises).
+    triggers = conn.execute(
+        sa.text("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name IN (:a, :b)"),
+        {"a": FTS_UPDATE_TRIGGERS[0], "b": FTS_UPDATE_TRIGGERS[1]},
+    ).all()
+    for name, _ in triggers:
+        conn.execute(sa.text(f'DROP TRIGGER IF EXISTS "{name}"'))
+    try:
+        _backfill(conn, parse_change_log)
+    finally:
+        for name, sql in triggers:
+            conn.execute(sa.text(f'DROP TRIGGER IF EXISTS "{name}"'))
+            conn.execute(sa.text(sql))
+
+
+def _backfill(conn, parse_change_log) -> None:
     last = ""
     while True:  # keyset pages: never the whole table in memory
         rows = conn.execute(
@@ -37,7 +59,7 @@ def upgrade() -> None:
             {"last": last},
         ).all()
         if not rows:
-            return
+            break
         for aid, iid, desc in rows:
             last = aid
             info = parse_change_log(desc)

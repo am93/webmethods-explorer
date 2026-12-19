@@ -24,6 +24,8 @@ function GraphPane() {
   const addRequest = useSelection((s) => s.addRequest);
   const [seeds, setSeeds] = useState<GraphSeeds>(emptySeeds);
   const lastNonce = useRef(0);
+  const ticketsRef = useRef<{ instanceId: string | null; tickets: string[] }>({ instanceId, tickets: [] });
+  ticketsRef.current = { instanceId, tickets: seeds.tickets };
 
   useEffect(() => {
     if (!addRequest || addRequest.nonce === lastNonce.current) return;
@@ -32,10 +34,21 @@ function GraphPane() {
     // Assets added at asset level also seed the package view with their packages (capped lookups).
     const assetIds = addRequest.assetIds.filter((i) => !i.startsWith("pkg:") && !isTicketSeed(i)).slice(0, 50);
     if (!assetIds.length) return;
-    void Promise.all(
-      assetIds.map((id) => qc.fetchQuery({ queryKey: inventoryKeys.asset(id), queryFn: () => inventoryApi.asset(id) }).catch(() => null)),
-    ).then((list) => {
-      const names = list.flatMap((a) => (a ? [a.package_name] : []));
+    const { instanceId: iid, tickets } = ticketsRef.current;
+    void Promise.all([
+      Promise.all(
+        assetIds.map((id) => qc.fetchQuery({ queryKey: inventoryKeys.asset(id), queryFn: () => inventoryApi.asset(id) }).catch(() => null)),
+      ),
+      // Packages already on the graph through a ticket are not added as plain packages: that would lift the ticket's
+      // restriction to its entities. An explicit "Add package to graph" (a `pkg:` seed) still does.
+      Promise.all(
+        (iid ? tickets : []).map((t) => qc.fetchQuery({
+          queryKey: inventoryKeys.packages(iid!, t), queryFn: () => inventoryApi.listPackages(iid!, t),
+        }).catch(() => null)),
+      ),
+    ]).then(([list, ticketPages]) => {
+      const covered = new Set(ticketPages.flatMap((p) => p?.items.map((i) => i.name) ?? []));
+      const names = list.flatMap((a) => (a && !covered.has(a.package_name) ? [a.package_name] : []));
       if (names.length) setSeeds((prev) => withPackages(prev, names));
     });
   }, [addRequest, qc]);
