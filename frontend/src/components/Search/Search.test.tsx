@@ -36,13 +36,13 @@ test("an active Ticket filter is sent with the package list, the tree and the se
   render(<QueryClientProvider client={new QueryClient()}><PackageBrowser /></QueryClientProvider>);
   await screen.findByRole("treeitem", { name: /^P/ });
   fireEvent.change(screen.getByLabelText("Ticket"), { target: { value: " xyz-1234 " } });
-  await waitFor(() => expect(calls.some((c) => c.includes("/packages?") && c.includes("ticket=xyz-1234"))).toBe(true));
+  await waitFor(() => expect(calls.some((c) => c.includes("/packages?") && c.includes("ticket=XYZ-1234"))).toBe(true));
   fireEvent.click(await screen.findByRole("treeitem", { name: /^P/ }));
   await screen.findByText("createOrder");
-  expect(calls.find((c) => c.includes("/tree?"))).toContain("&ticket=xyz-1234");
+  expect(calls.find((c) => c.includes("/tree?"))).toContain("&ticket=XYZ-1234");
   fireEvent.change(screen.getByLabelText("Search assets"), { target: { value: "create" } });
   await waitFor(() => expect(calls.some((c) => c.startsWith("/api/search"))).toBe(true));
-  expect(calls.find((c) => c.startsWith("/api/search"))).toContain("ticket=xyz-1234");
+  expect(calls.find((c) => c.startsWith("/api/search"))).toContain("ticket=XYZ-1234");
   expect(await screen.findByText(/1 result with XYZ-1234/)).toBeInTheDocument();
   vi.unstubAllGlobals();
 });
