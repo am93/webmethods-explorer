@@ -1,0 +1,70 @@
+# Release check
+
+Release dependency check: before a ticket joins a release, find out whether it touches, or depends on, packages and
+entities that are already part of that release. The release is described by a **pool of reference tickets** (for
+example the 10 tickets currently in the release); you then enter a **new ticket** and the app compares the two.
+
+Tickets come from the change lines in a flow's `node_comment` (`2026-12-07: user: XYZ-1234: text`, see
+[LOCAL_FOLDER.md](LOCAL_FOLDER.md#change-tickets)); dependencies are the resolved dependencies of the scanned folder.
+The view is read-only: it never changes the scanned folder, and the only thing it stores is the pool (in the app's own
+database).
+
+## How to use
+
+1. Switch to **Release check** with the toggle in the header (the explorer keeps its state while hidden).
+2. **Pool** (left): paste tickets separated by space, comma, semicolon or new line and press *Add to pool*. Invalid
+   entries are listed and not added. Each ticket is a chip with a remove button; a warning icon marks a ticket for which
+   no assets were found. *Clear pool* empties it. The pool is stored per instance (it survives restarts), at most 200
+   tickets.
+3. **New ticket**: type e.g. `XYZ-1234` and press Enter or *Check* (case-insensitive).
+4. Read the result: a **summary line** (number of conflicts and how many pool packages are affected), any warnings,
+   then the **List** or **Graph** tab. A green "No relation to the release pool" means no findings.
+
+## What is reported
+
+Each finding names the new ticket's side (package, entity) and, for dependencies, the other end. One finding is reported
+per entity pair, with the strongest applicable kind. A *pool entity* carries at least one pool ticket; a *pool package*
+contains at least one pool entity.
+
+| Kind | Severity | Meaning |
+|---|---|---|
+| `shared_entity` | 1 | The same entity carries the new ticket and a pool ticket (both changed it). |
+| `depends_on_pool_entity` | 2 | An entity of the new ticket uses a pool entity. |
+| `used_by_pool_entity` | 2 | A pool entity uses an entity of the new ticket: the release would be affected by the new ticket. |
+| `depends_on_pool_package` | 3 | An entity of the new ticket uses an entity of a pool package that has no pool ticket itself. |
+| `used_by_pool_package` | 3 | An entity of a pool package (no pool ticket) uses an entity of the new ticket. |
+| `shared_package` | 4 | The new ticket has an entity in a pool package, without a direct dependency. |
+
+## Graph
+
+All pool packages are shown. Packages with a finding are highlighted (`match`, clickable: filters the list to that
+package); the others are grayed out (`dimmed`, not clickable). A package of the new ticket that is not a pool package
+but is on a dependency finding is shown with a dashed border (`new`), so every edge has two ends.
+
+Edges are package pairs with the number of findings: **solid** = the new ticket uses the pool (`depends_on_*`), **dashed**
+= the pool uses the new ticket (`used_by_*`). `shared_*` findings and dependencies inside one package draw no edge, they
+only highlight the package. With no findings the grayed-out pool is shown.
+
+## Warnings
+
+* *the pool is empty* - add tickets first.
+* *no assets carry XYZ-123* - the ticket is not in the scanned data (wrong ticket, or the change line is missing).
+* *new ticket is part of the pool* - it is compared against the pool without itself.
+* *N unresolved references of the new ticket were not checked* - references that could not be resolved to an entity
+  (built-ins, other servers, dynamic calls) cannot be compared.
+* *truncated* - at most 5000 findings are listed (highest severity first); the summary and graph still cover all.
+
+## Limits
+
+* The result is only as good as the scan: dependencies the scanner cannot see (Java/C code, adapters, dynamic invokes)
+  and unresolved references are not part of it.
+* Tickets exist only where the change lines in `node_comment` are maintained (the team's own convention). An entity
+  changed without a change line is invisible to the check.
+* The comparison is by **tickets**, not by release contents: the app does not know what is actually deployed.
+* A dependency between two entities of the new ticket itself is ignored unless one of them also carries a pool ticket.
+* Mutual dependencies between the same two entities at equal severity are shown once, as `depends_on_*`.
+* Dependencies inside one package are listed but draw no edge.
+* Pool: one per instance, at most 200 tickets, stored server-side.
+
+API: `GET/PUT/POST /api/instances/{iid}/ticket-pool`, `DELETE .../ticket-pool/{ticket}`,
+`GET /api/instances/{iid}/release-check?ticket=`, see [API_CONTRACT.md](API_CONTRACT.md).

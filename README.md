@@ -23,4 +23,5 @@ every token and that all text/UI colour pairs meet WCAG AA contrast.
 Local-folder scanning only: point an instance at a copy of the Integration Server `Packages` folder
 (see [docs/LOCAL_FOLDER.md](docs/LOCAL_FOLDER.md)). The app never connects to a server and never modifies the folder.
 Change tickets: lines like `2026-12-07: user: XYZ-1234: text` in a flow's `node_comment` (the team's own convention) can be searched and put on the graph, see [docs/LOCAL_FOLDER.md](docs/LOCAL_FOLDER.md#change-tickets).
+Release check: keep a pool of the tickets in a release and check whether a new ticket touches or depends on it, as list and graph, see [docs/RELEASE_CHECK.md](docs/RELEASE_CHECK.md).
 Security notes and the threat model: [docs/SECURITY.md](docs/SECURITY.md).
