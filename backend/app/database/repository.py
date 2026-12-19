@@ -9,7 +9,7 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from app.database.models import Asset, IntegrationServerInstance, Package
+from app.database.models import Asset, AssetTicket, IntegrationServerInstance, Package
 
 # ---------------------------------------------------------------- instances
 
@@ -151,6 +151,17 @@ def package_tree(s: Session, iid: str, package: str, path: str) -> list[dict]:
 
 
 # ------------------------------------------------------------------- assets
+
+
+def tickets_by_asset(s: Session, asset_ids: list[str]) -> dict[str, list[str]]:
+    """Sorted ticket numbers per asset, one query for a whole page."""
+    out: dict[str, list[str]] = {}
+    for i in range(0, len(asset_ids), 500):
+        rows = s.execute(select(AssetTicket.asset_id, AssetTicket.ticket)
+                         .where(AssetTicket.asset_id.in_(asset_ids[i:i + 500])).order_by(AssetTicket.ticket))
+        for aid, t in rows:
+            out.setdefault(aid, []).append(t)
+    return out
 
 
 def get_asset(s: Session, asset_id: str) -> Asset | None:

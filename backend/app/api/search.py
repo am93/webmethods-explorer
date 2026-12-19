@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query
 
+from app.api.assets import with_tickets
 from app.api.deps import SessionDep
 from app.api.schemas import MAX_LIMIT, AssetOut, Page
 from app.database import repository as repo
@@ -31,5 +32,5 @@ def search(
         ),
     )  # fmt: skip
     return Page[AssetOut](
-        items=[AssetOut.model_validate(a) for a in items], total=total, limit=limit, offset=offset
+        items=with_tickets(s, items), total=total, limit=limit, offset=offset
     )

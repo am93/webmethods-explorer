@@ -46,6 +46,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.database.models import (
     Asset,
     AssetSnapshot,
+    AssetTicket,
     Dependency,
     IntegrationServerInstance,
     Package,
@@ -57,6 +58,7 @@ from app.database.models import (
 from app.dependencies.resolver import RawRef, resolve_references, store_dependencies
 from app.scanner.asset_scanner import split_qualified_name
 from app.scanner.asset_types import REGISTRY
+from app.scanner.change_log import parse_change_log
 from app.scanner.fixture_source import FixtureInventorySource
 from app.scanner.folder_source import FolderInventorySource, ScanStopped
 from app.scanner.inventory_source import (
@@ -245,6 +247,15 @@ def _apply_full(a: Asset, ra: RawAsset, now: datetime) -> None:
     a.last_scanned_at, a.removed_at = now, None
 
 
+def _store_change_info(s: Session, a: Asset, comment: str | None) -> None:
+    info = parse_change_log(comment)
+    a.last_change_date = info.last_date
+    stored = set(s.scalars(select(AssetTicket.ticket).where(AssetTicket.asset_id == a.id)))
+    if stored != set(info.tickets):
+        s.execute(delete(AssetTicket).where(AssetTicket.asset_id == a.id))
+        s.add_all(AssetTicket(asset_id=a.id, instance_id=a.instance_id, ticket=t) for t in info.tickets)
+
+
 def _asset_errors(ra: RawAsset) -> list[ErrorRec]:
     base = dict(category="extraction", package_name=ra.package_name, asset_name=ra.qualified_name)
     out: list[ErrorRec] = []
@@ -333,7 +344,10 @@ def _persist_package(
             ) and not is_new
             revived = (not is_new) and a.removed_at is not None  # came back after being removed
             a.package_id = pkg.id
+            comment_changed = is_new or a.description != ra.description
             _apply_full(a, ra, now)
+            if comment_changed:
+                _store_change_info(s, a, ra.description)
             if changed:
                 s.add(AssetSnapshot(asset_id=a.id, scan_id=scan_id, checksum=ra.checksum, raw=ra.raw))
             if changed or force or retry or revived:

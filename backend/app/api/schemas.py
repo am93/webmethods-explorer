@@ -1,7 +1,7 @@
 """Pydantic models for the inventory API (see docs/API_CONTRACT.md)."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -117,6 +117,8 @@ class AssetOut(BaseModel):
     extraction_error: str | None
     references_error: str | None
     dependents_error: str | None
+    last_change_date: date | None = None
+    tickets: list[str] = []
 
 
 class AssetDetail(AssetOut):

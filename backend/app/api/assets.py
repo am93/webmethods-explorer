@@ -11,6 +11,15 @@ from app.database import repository as repo
 router = APIRouter(prefix="/api", tags=["assets"])
 
 
+def with_tickets(s: SessionDep, assets: list) -> list[AssetOut]:
+    """AssetOut for a page of assets; their tickets are loaded in one batch."""
+    by = repo.tickets_by_asset(s, [a.id for a in assets])
+    out = [AssetOut.model_validate(a) for a in assets]
+    for o in out:
+        o.tickets = by.get(o.id, [])
+    return out
+
+
 def _inst(s: SessionDep, iid: str) -> None:
     if repo.get_instance(s, iid) is None:
         raise HTTPException(404, "Instance not found")
@@ -21,7 +30,9 @@ def get_asset(asset_id: str, s: SessionDep):
     a = repo.get_asset(s, asset_id)
     if a is None:
         raise HTTPException(404, "Asset not found")
-    return AssetDetail.model_validate(a)
+    out = AssetDetail.model_validate(a)
+    out.tickets = repo.tickets_by_asset(s, [a.id]).get(a.id, [])
+    return out
 
 
 @router.get("/instances/{iid}/assets", response_model=Page[AssetOut])
@@ -38,7 +49,7 @@ def list_assets(
     items, total = repo.list_assets(s, iid, package=package, type_=type, limit=limit, offset=offset,
                                     with_errors=with_errors)
     return Page[AssetOut](
-        items=[AssetOut.model_validate(a) for a in items], total=total, limit=limit, offset=offset
+        items=with_tickets(s, items), total=total, limit=limit, offset=offset
     )
 
 

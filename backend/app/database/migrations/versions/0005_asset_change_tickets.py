@@ -1,0 +1,56 @@
+"""Ticket numbers and last change date parsed from the node comment (asset.description)
+
+Revision ID: 0005
+Revises: 0004
+"""
+import sqlalchemy as sa
+from alembic import op
+
+revision = "0005"
+down_revision = "0004"
+branch_labels = None
+depends_on = None
+
+
+def upgrade() -> None:
+    from app.scanner.change_log import parse_change_log
+
+    insp = sa.inspect(op.get_bind())  # idempotent: a test (or a restored backup) may re-run it
+    if "last_change_date" not in {c["name"] for c in insp.get_columns("asset")}:
+        op.add_column("asset", sa.Column("last_change_date", sa.Date(), nullable=True))
+    if "asset_ticket" in insp.get_table_names():
+        op.drop_table("asset_ticket")
+    op.create_table(
+        "asset_ticket",
+        sa.Column("asset_id", sa.String(32), sa.ForeignKey("asset.id", ondelete="CASCADE"), primary_key=True),
+        sa.Column("instance_id", sa.String(32), nullable=False),
+        sa.Column("ticket", sa.String(64), primary_key=True),
+    )
+    op.create_index("ix_asset_ticket_instance_ticket", "asset_ticket", ["instance_id", "ticket"])
+
+    conn = op.get_bind()
+    last = ""
+    while True:  # keyset pages: never the whole table in memory
+        rows = conn.execute(
+            sa.text("SELECT id, instance_id, description FROM asset WHERE id > :last "
+                    "AND description IS NOT NULL ORDER BY id LIMIT 2000"),
+            {"last": last},
+        ).all()
+        if not rows:
+            return
+        for aid, iid, desc in rows:
+            last = aid
+            info = parse_change_log(desc)
+            if info.last_date is None:
+                continue
+            conn.execute(sa.text("UPDATE asset SET last_change_date = :d WHERE id = :i"),
+                         {"d": info.last_date.isoformat(), "i": aid})
+            for t in info.tickets:
+                conn.execute(sa.text("INSERT INTO asset_ticket (asset_id, instance_id, ticket) VALUES (:a, :n, :t)"),
+                             {"a": aid, "n": iid, "t": t})
+
+
+def downgrade() -> None:
+    op.drop_index("ix_asset_ticket_instance_ticket", table_name="asset_ticket")
+    op.drop_table("asset_ticket")
+    op.drop_column("asset", "last_change_date")

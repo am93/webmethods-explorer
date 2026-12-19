@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from sqlalchemy import (
     JSON,
     Boolean,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -106,6 +107,18 @@ class Asset(Base):
     references_error: Mapped[str | None] = mapped_column(Text)
     dependents_error: Mapped[str | None] = mapped_column(Text)
     removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_change_date: Mapped[date | None] = mapped_column(Date)
+
+
+class AssetTicket(Base):
+    """Ticket numbers found in an asset's node comment (see app/scanner/change_log.py)."""
+
+    __tablename__ = "asset_ticket"
+    __table_args__ = (Index("ix_asset_ticket_instance_ticket", "instance_id", "ticket"),)
+
+    asset_id: Mapped[str] = mapped_column(ForeignKey("asset.id", ondelete="CASCADE"), primary_key=True)
+    instance_id: Mapped[str] = mapped_column(String(32))
+    ticket: Mapped[str] = mapped_column(String(64), primary_key=True)
 
 
 class Scan(Base):
