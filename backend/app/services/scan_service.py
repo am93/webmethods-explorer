@@ -15,6 +15,12 @@ Semantics (see docs/API_CONTRACT.md "Scans"):
 * counters: ``assets_discovered`` = newly created assets, ``assets_updated`` = existing assets
   whose checksum changed, ``assets_unchanged`` = existing assets with identical checksum.
 * blocking SQLite work runs via ``asyncio.to_thread`` with sync sessions.
+* packages are read in parallel (``scan_config.concurrency``, default 4, 1..16). Thread-safety rules:
+  files are read/parsed with NO database transaction open; every database WRITE of a scan goes through
+  ``_Run.db_lock`` (one writer at a time, so no ``database is locked``); shared ``_Run`` state is mutated
+  only on the event loop (worker threads work on private objects and return them); per-package results
+  are merged in LISTING order after all packages finished, so a parallel scan stores exactly what a
+  sequential one does.
 """
 # ruff: noqa: E501
 from __future__ import annotations
@@ -30,6 +36,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from time import perf_counter
 from typing import Any, TypeVar
 
 from fastapi import FastAPI
@@ -51,7 +58,7 @@ from app.dependencies.resolver import RawRef, resolve_references, store_dependen
 from app.scanner.asset_scanner import split_qualified_name
 from app.scanner.asset_types import REGISTRY
 from app.scanner.fixture_source import FixtureInventorySource
-from app.scanner.folder_source import FolderInventorySource
+from app.scanner.folder_source import FolderInventorySource, ScanStopped
 from app.scanner.inventory_source import (
     AssetKey,
     InventorySource,
@@ -61,6 +68,7 @@ from app.scanner.inventory_source import (
 )
 from app.scanner.package_scanner import fetch_package
 from app.services.cache_service import TTLCache
+from app.services.scan_config import parse_concurrency
 
 log = logging.getLogger("wm_explorer.scan")
 T = TypeVar("T")
@@ -169,25 +177,31 @@ def _insert_errors(s: Session, scan_id: str, instance_id: str, errors: list[Erro
                         asset_name=e.asset_name, phase=e.phase, category=e.category, message=e.message[:4000]))  # fmt: skip
 
 
-def _write_scan(sf, scan_id: str, counters: Counters | None = None, **fields: Any) -> None:
+def _write_scan(sf, scan_id: str, counters: Counters | dict[str, int] | None = None, **fields: Any) -> None:
     with sf() as s, s.begin():
         values = dict(fields)
         if counters is not None:
-            values.update(asdict(counters))
+            values.update(counters if isinstance(counters, dict) else asdict(counters))
         s.execute(update(Scan).where(Scan.id == scan_id).values(**values))
 
 
-def _write_progress(sf, run) -> None:
-    """Heartbeat / progress write; dropped once the final state has been written."""
+Snapshot = tuple[dict[str, int], dict[str, Any]]  # (counters, progress) copied on the event loop
+
+
+def _write_progress(sf, run, snap: Snapshot) -> None:
+    """Heartbeat / progress write; dropped once the final state has been written.
+
+    ``snap`` was taken on the event loop: this runs in a worker thread and must not read live run state
+    (sets/dicts the loop is changing)."""
     with run.write_lock:
         if not run.closed:
-            _write_scan(sf, run.scan_id, run.counters, progress=run.progress)
+            _write_scan(sf, run.scan_id, snap[0], progress=snap[1])
 
 
-def _write_final(sf, run, **fields: Any) -> None:
+def _write_final(sf, run, snap: Snapshot, **fields: Any) -> None:
     with run.write_lock:
         run.closed = True
-        _write_scan(sf, run.scan_id, run.counters, progress=run.progress, **fields)
+        _write_scan(sf, run.scan_id, snap[0], progress=snap[1], **fields)
 
 
 def _add_errors(sf, scan_id: str, instance_id: str, errors: list[ErrorRec]) -> None:
@@ -258,7 +272,9 @@ def _persist_package(
         if pkg is None:
             pkg = Package(id=new_id(), instance_id=instance_id, name=info.name, first_seen_at=now)
             s.add(pkg)
-        pkg.version, pkg.enabled, pkg.description, pkg.raw = info.version, info.enabled, info.description, info.raw
+        kept = (pkg.raw or {}).get("code_scan")  # what the last code scan recorded survives a normal scan
+        pkg.version, pkg.enabled, pkg.description = info.version, info.enabled, info.description
+        pkg.raw = {**(info.raw or {}), "code_scan": kept} if kept else info.raw
         pkg.last_scanned_at, pkg.removed_at = now, None
         s.flush()
         existing = {
@@ -408,6 +424,14 @@ def _reresolve_unresolved(s: Session, instance_id: str, scan_id: str) -> None:
         )  # fmt: skip
         if covered:
             s.delete(d)
+
+
+def _code_searched_packages(sf, instance_id: str) -> frozenset[str]:
+    with sf() as s:
+        return frozenset(
+            name for name, raw in s.execute(select(Package.name, Package.raw).where(Package.instance_id == instance_id))
+            if (raw or {}).get("code_scan")
+        )
 
 
 def _clear_not_analysed(s: Session, instance_id: str, packages: list[str], structural: set[str]) -> None:
@@ -605,16 +629,32 @@ class _Run:
     seen: set[tuple[str, str, str]] = field(default_factory=set)
     changed_ids: list[str] = field(default_factory=list)
     refs: list[RawRef] = field(default_factory=list)
+    concurrency: int = 1
+    outcomes: dict[int, PackageOutcome] = field(default_factory=dict)  # listing index -> stored package
+    timing: dict[str, float] = field(default_factory=dict)  # phase -> seconds (+ file counters)
+    stop: threading.Event = field(default_factory=threading.Event)  # cancel flag for worker threads
+    last_progress_mono: float = 0.0
+
+    def add_time(self, key: str, seconds: float) -> None:
+        self.timing[key] = self.timing.get(key, 0.0) + seconds  # event loop only
 
     @property
     def progress(self) -> dict[str, Any]:
         activity = self.activity
         if activity:
             activity = f"{activity} - {int(time.monotonic() - self.activity_since)}s"
-        return {"phase": self.phase, "packages_total": self.packages_total,
-                "packages_done": self.packages_done, "current_package": self.current_package,
-                "in_progress": sorted(self.in_progress), "activity": activity,
-                "updated_at": datetime.now(UTC).isoformat()}  # fmt: skip
+        out = {"phase": self.phase, "packages_total": self.packages_total,
+               "packages_done": self.packages_done, "current_package": self.current_package,
+               "in_progress": sorted(self.in_progress), "activity": activity,
+               "concurrency": self.concurrency,
+               "updated_at": datetime.now(UTC).isoformat()}  # fmt: skip
+        if self.timing:
+            out["timing"] = {k: (round(v, 3) if isinstance(v, float) else v) for k, v in self.timing.items()}
+        return out
+
+    def snapshot(self) -> Snapshot:
+        """Copy of counters + progress; call on the event loop only."""
+        return asdict(self.counters), self.progress
 
 
 def _category(exc: BaseException) -> str:
@@ -699,11 +739,13 @@ class ScanManager:
         if run is None:
             raise ScanNotActiveError(scan_id)
 
+        run.stop.set()  # threading.Event: worker threads reading files stop at the next asset
+
         def _apply() -> None:
             run.cancel.set()  # wakes the race in _guarded, aborting any in-flight server call
             run.phase = "cancelling"
             self._set_activity(run, "cancel requested - aborting in-flight server calls")
-            asyncio.ensure_future(self._persist_activity(run))
+            asyncio.ensure_future(self._persist_activity(run, force=True))
 
         # Called from a FastAPI worker thread: asyncio primitives are not thread-safe.
         if run.loop is not None and run.loop.is_running():
@@ -802,7 +844,7 @@ class ScanManager:
             # task cancelled by shutdown(): leave a truthful terminal state
             if run.heartbeat:
                 run.heartbeat.cancel()
-            _write_final(self.sf, run, status="interrupted", complete=False, ended_at=utcnow())
+            _write_final(self.sf, run, run.snapshot(), status="interrupted", complete=False, ended_at=utcnow())
             try:  # dependencies of this scan's assets may be missing: force a re-read next time
                 _invalidate_instance_checksums(self.sf, [iid])
             except Exception:  # noqa: BLE001
@@ -821,13 +863,21 @@ class ScanManager:
             run.phase = "done"
             run.activity = None
             run.in_progress.clear()
-            await self._db(_write_final, self.sf, run, status=status, complete=complete, ended_at=utcnow())
+            self._log_timing(run)
+            await self._db(_write_final, self.sf, run, run.snapshot(), status=status, complete=complete,
+                           ended_at=utcnow())
         finally:
             self._runs.pop(iid, None)
             self._by_scan.pop(run.scan_id, None)
             self.cache.invalidate_instance(iid)
 
-    async def _persist_activity(self, run: _Run) -> None:
+    async def _persist_activity(self, run: _Run, *, force: bool = False) -> None:
+        # While packages are scanned, routine activity updates are best effort: with several in flight they must not queue
+        # up behind a long package write (that would stall the readers and pile up worker threads). The
+        # heartbeat and the next state change refresh the persisted row within seconds anyway.
+        if (not force and run.phase == "scanning"
+                and (run.db_lock.locked() or time.monotonic() - run.last_progress_mono < 1.0)):
+            return
         try:
             await self._persist_state(run)
         except Exception as exc:  # noqa: BLE001 - progress reporting must never fail a scan
@@ -839,17 +889,24 @@ class ScanManager:
 
     async def _persist_state(self, run: _Run) -> None:
         async with run.db_lock:
-            await self._db(_write_progress, self.sf, run)
+            run.last_progress_mono = time.monotonic()
+            await self._db(_write_progress, self.sf, run, run.snapshot())
 
     async def _execute(self, run: _Run) -> str:
         iid = run.instance.id
         cfg = run.instance.scan_config or {}
         source = await self._make_source(run.instance)
         guard: Callable[..., Awaitable[Any]] = lambda call, label: self._guarded(run, call, label)  # noqa: E731
+        run.concurrency = parse_concurrency(cfg.get("concurrency"))
+        if hasattr(source, "set_concurrency"):
+            source.set_concurrency(run.concurrency)  # dedicated reader threads, apart from the DB pool
+        if hasattr(source, "stop_event"):
+            source.stop_event = run.stop
         try:
             async with source:
                 run.phase = "listing"
-                await self._persist_activity(run)
+                t_listing = perf_counter()
+                await self._persist_activity(run, force=True)
                 log.info("scan %s (%s): listing packages", run.scan_id, run.kind)
                 packages = await guard(source.list_packages, "list_packages")
                 log.info("scan %s: %d packages listed", run.scan_id, len(packages))
@@ -865,7 +922,10 @@ class ScanManager:
                     REGISTRY.observe(types)
                 except Exception as exc:  # noqa: BLE001 - informational only
                     log.warning("asset type listing failed: %s", exc)
+                run.add_time("listing_s", perf_counter() - t_listing)
                 packages = _filter_packages(packages, cfg)
+                if hasattr(source, "code_searched"):
+                    source.code_searched = await self._db(_code_searched_packages, self.sf, iid)
                 if run.kind == "package" or (run.kind in CODE_KINDS and run.package):
                     packages = [p for p in packages if p.name == run.package]
                     if not packages:
@@ -881,8 +941,7 @@ class ScanManager:
                     source.analyze_code = True
                     run.packages_done = run.packages_total
                 else:
-                    sem = asyncio.Semaphore(max(1, min(16, int(cfg.get("concurrency", 1)))))
-                    await asyncio.gather(*(self._scan_package(run, source, p, sem) for p in packages))
+                    await self._scan_packages(run, source, packages)
                 names = {p.name for p in packages}
                 skipped = listed_all - names  # exist, but excluded by include/exclude or single-package scan
         except SourceError as exc:
@@ -905,6 +964,7 @@ class ScanManager:
         dep_ok = True
         if run.changed_ids or run.refs:
             run.phase = "dependencies"
+            t_dep = perf_counter()
             try:
                 inserted, unresolved = await self._db(
                     _refresh_dependencies, self.sf, iid, run.scan_id, run.changed_ids, run.refs,
@@ -919,10 +979,12 @@ class ScanManager:
                 await self._db(_add_errors, self.sf, run.scan_id, iid,
                                [ErrorRec("api", f"dependency refresh failed: {exc}", phase="dependencies")])  # fmt: skip
                 await self._db(_invalidate_checksums, self.sf, run.changed_ids)
+            run.add_time("dependencies_s", perf_counter() - t_dep)
 
         if not run.cancel.is_set() and getattr(source, "analyze_code", False) and (run.successes or run.kind in CODE_KINDS):
             run.phase = "code analysis"
-            await self._persist_activity(run)
+            await self._persist_activity(run, force=True)
+            t_code = perf_counter()
             try:
                 found, warns = await self._db(
                     _code_analysis, self.sf, iid, run.scan_id, source, sorted(names), run,
@@ -938,6 +1000,7 @@ class ScanManager:
                 run.counters.api_errors += 1
                 await self._db(_add_errors, self.sf, run.scan_id, iid,
                                [ErrorRec("extraction", f"code analysis failed: {exc}", phase="code analysis")])  # fmt: skip
+            run.add_time("code_analysis_s", perf_counter() - t_code)
 
         if run.cancel.is_set():
             return "cancelled"
@@ -949,6 +1012,7 @@ class ScanManager:
             return "partial"
         if run.kind == "full":
             run.phase = "removal"
+            t_rm = perf_counter()
             try:
                 run.counters.assets_removed = await self._db(
                     _mark_removed, self.sf, iid, run.seen, names, skipped
@@ -958,10 +1022,72 @@ class ScanManager:
                 await self._db(_add_errors, self.sf, run.scan_id, iid,
                                [ErrorRec("api", f"removal pass failed: {exc}", phase="removal")])  # fmt: skip
                 return "partial"
+            finally:
+                run.add_time("removal_s", perf_counter() - t_rm)
         return "succeeded"
 
+    async def _scan_packages(self, run: _Run, source: InventorySource, packages: list[PackageInfo]) -> None:
+        """Scan all packages with at most ``run.concurrency`` in flight; returns when ALL are finished.
+
+        Cooperative cancel never cancels these tasks (a package whose transaction already committed must
+        still report its changed ids so its dependencies get refreshed): each task notices ``run.cancel``
+        itself. Only an outer cancellation (shutdown) cancels the tasks, and then nothing is left running.
+        """
+        sem = asyncio.Semaphore(run.concurrency)
+        t_wall = perf_counter()
+        tasks = [
+            asyncio.create_task(self._scan_package(run, source, i, p, sem), name=f"scan-{run.scan_id}-pkg{i}")
+            for i, p in enumerate(packages)
+        ]
+        try:
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+        except BaseException:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        run.add_time("read_parse_wall_s", perf_counter() - t_wall)
+        for info, res in zip(packages, results, strict=True):
+            if isinstance(res, asyncio.CancelledError) and run.cancel.is_set():
+                continue
+            if isinstance(res, BaseException):  # the package task itself broke (not a package failure)
+                run.failures += 1
+                run.counters.api_errors += 1
+                log.error("scan %s: package %s task crashed: %r", run.scan_id, info.name, res)
+                try:
+                    await self._db(_add_errors, self.sf, run.scan_id, run.instance.id,
+                                   [ErrorRec("api", f"{type(res).__name__}: {res}"[:2000],
+                                             package_name=info.name, phase="package")])  # fmt: skip
+                except Exception:  # noqa: BLE001
+                    log.exception("could not record the crash of package %s", info.name)
+        # Deterministic merge: listing order, whatever the completion order was.
+        for idx in sorted(run.outcomes):
+            out = run.outcomes[idx]
+            run.seen |= out.seen
+            run.changed_ids.extend(out.changed_ids)
+            run.refs.extend(out.refs)
+        stats = getattr(source, "stats", None)
+        if callable(stats):
+            st = stats()
+            run.timing["files_opened"] = st.files_opened
+            run.timing["bytes_read"] = st.bytes_read
+
+    def _log_timing(self, run: _Run) -> None:
+        t = run.timing
+        if not t:
+            return
+        log.info(
+            "scan %s (%s) timing: listing %.1fs, read+parse %.1fs summed over packages (%.1fs wall), "
+            "persist %.1fs, dependencies %.1fs, code analysis %.1fs, removal %.1fs; "
+            "%d files opened, %d bytes read; %d packages, concurrency %d",
+            run.scan_id, run.kind, t.get("listing_s", 0), t.get("read_parse_s", 0),
+            t.get("read_parse_wall_s", 0), t.get("persist_s", 0), t.get("dependencies_s", 0),
+            t.get("code_analysis_s", 0), t.get("removal_s", 0), int(t.get("files_opened", 0)),
+            int(t.get("bytes_read", 0)), run.packages_total, run.concurrency,
+        )
+
     async def _scan_package(
-        self, run: _Run, source: InventorySource, info: PackageInfo, sem: asyncio.Semaphore
+        self, run: _Run, source: InventorySource, idx: int, info: PackageInfo, sem: asyncio.Semaphore
     ) -> None:
         iid = run.instance.id
         async with sem:
@@ -972,32 +1098,40 @@ class ScanManager:
             try:
                 known = await self._db(_load_known_checksums, self.sf, iid, info.name)
                 guard = lambda call, label: self._guarded(run, call, label)  # noqa: E731
+                t0 = perf_counter()
                 fetched = await fetch_package(source, info.name, known, force=run.kind == "full", guard=guard)
+                run.add_time("read_parse_s", perf_counter() - t0)
                 if run.cancel.is_set():
                     return
-                async with run.db_lock:
+                async with run.db_lock:  # the single writer: files were read without any transaction
+                    if run.cancel.is_set():
+                        return
+                    t1 = perf_counter()
                     out = await self._db(
                         _persist_package, self.sf, iid, run.scan_id, info, fetched.assets, fetched.warnings,
                         source.evidence_source, force=run.kind == "full",
                         discovery_method=getattr(source, "discovery_method", "server_reported"),
                     )  # fmt: skip
-                run.counters.add(out.counters)
-                run.counters.packages_scanned += 1
-                run.seen |= out.seen
-                run.changed_ids.extend(out.changed_ids)
-                run.refs.extend(out.refs)
-                run.successes += 1
+                    run.add_time("persist_s", perf_counter() - t1)
+                    # Committed: record at once (no await in between), merged in listing order later.
+                    run.counters.add(out.counters)
+                    run.counters.packages_scanned += 1
+                    run.outcomes[idx] = out
+                    run.successes += 1
             except asyncio.CancelledError:
                 if run.cancel.is_set():
                     return  # cooperative cancel
                 raise
             except Exception as exc:  # noqa: BLE001 - package failure is recorded, scan goes on
+                if run.cancel.is_set() or run.stop.is_set() or isinstance(exc, ScanStopped):
+                    return  # a reader thread stopped on cancel (the flag can be set a moment before run.cancel)
                 run.failures += 1
                 run.counters.api_errors += 1
                 log.warning("scan %s: package %s failed: %s", run.scan_id, info.name, exc)
-                await self._db(_add_errors, self.sf, run.scan_id, iid,
-                               [ErrorRec(_category(exc), f"{type(exc).__name__}: {exc}"[:2000],
-                                         package_name=info.name, phase="package")])  # fmt: skip
+                async with run.db_lock:
+                    await self._db(_add_errors, self.sf, run.scan_id, iid,
+                                   [ErrorRec(_category(exc), f"{type(exc).__name__}: {exc}"[:2000],
+                                             package_name=info.name, phase="package")])  # fmt: skip
             finally:
                 run.in_progress.discard(info.name)
                 run.packages_done += 1

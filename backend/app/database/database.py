@@ -13,7 +13,10 @@ MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 
 def create_db_engine(db_file: Path) -> Engine:
     # as_posix keeps Windows paths / spaces / non-ASCII intact in the URL.
-    engine = create_engine(f"sqlite:///{db_file.as_posix()}", future=True)
+    # File databases use a QueuePool (verified: 5 + 10 overflow by default). Scans read from up to 16 worker
+    # threads while the API serves requests, so the pool is widened; every pooled connection gets the pragmas
+    # below through the "connect" event (incl. busy_timeout).
+    engine = create_engine(f"sqlite:///{db_file.as_posix()}", future=True, pool_size=10, max_overflow=20)
 
     @event.listens_for(engine, "connect")
     def _pragmas(dbapi_conn, _record):  # noqa: ANN001

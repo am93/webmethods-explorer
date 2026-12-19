@@ -12,7 +12,7 @@ Credentials are never returned.
 - `relationship_type`: free string, default `references` (others e.g. `package_dependency`, `invokes`, `uses_document`)
 
 ## Instances (`/api/instances`)
-`InstanceOut {id,name,scan_config,created_at,updated_at}` - a local folder instance; `scan_config = {source:"folder", folder_path, packages_include?, packages_exclude?}`
+`InstanceOut {id,name,scan_config,created_at,updated_at}` - a local folder instance; `scan_config = {source:"folder", folder_path, packages_include?, packages_exclude?, analyze_code?, concurrency?}` (`concurrency`: whole number 1-16, default 4; 422 otherwise)
 - `GET /instances` -> InstanceOut[] · `POST /instances` (InstanceIn = `{name, scan_config}`; 422 if `folder_path` is missing, not absolute or not a directory) · `PUT /instances/{id}` · `DELETE /instances/{id}`
 - `POST /instances/{id}/test` -> `{ok:bool, steps:[{name,ok,detail}], error_category?:str}` (is the folder readable, how many packages)
 
@@ -52,7 +52,7 @@ Credentials are never returned.
 ## Scans (`/api/scans`) – Phase 3/7, not part of this batch
 
 ## Scans (`/api/scans`) – batch 2
-`ScanOut {id,instance_id,kind:"full|incremental|package",status:"queued|running|succeeded|partial|failed|cancelled|interrupted",complete:bool,target_package,started_at,ended_at,duration_s,packages_scanned,assets_discovered,assets_updated,assets_unchanged,assets_removed,dependencies_discovered,unresolved_references,extraction_errors,api_errors,progress:{phase,packages_total,packages_done,current_package}|null}`
+`ScanOut {id,instance_id,kind:"full|incremental|package",status:"queued|running|succeeded|partial|failed|cancelled|interrupted",complete:bool,target_package,started_at,ended_at,duration_s,packages_scanned,assets_discovered,assets_updated,assets_unchanged,assets_removed,dependencies_discovered,unresolved_references,extraction_errors,api_errors,progress:{phase,packages_total,packages_done,current_package,in_progress?,activity?,concurrency?,timing?}|null}` (`timing`: seconds per phase + `files_opened`/`bytes_read`; optional)
 - `POST /scans {instance_id,kind,package?}` -> 202 ScanOut; 409 if a scan is queued/running for that instance; 404 unknown instance.
 - `GET /scans?instance_id=&limit=&offset=` -> Page[ScanOut] (newest first) · `GET /scans/{id}` · `POST /scans/{id}/cancel` (cooperative; 409 if finished) · `GET /scans/{id}/errors` -> Page[ScanErrorOut {id,package_name,asset_name,phase,category,message,created_at}]
 - Rules: only a scan with `complete=true` may set `removed_at`; failed/partial/cancelled scans never remove assets; unchanged checksum => skip refetch; at startup, scans left `running|queued` become `interrupted`.
