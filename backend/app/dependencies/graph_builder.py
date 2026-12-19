@@ -9,10 +9,11 @@ import hashlib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 
-from sqlalchemy import Select, case, func, or_, select, tuple_
+from sqlalchemy import Select, and_, case, func, or_, select, tuple_
 from sqlalchemy.orm import Session, aliased
 
 from app.database.models import Asset, Dependency, Package
+from app.database.repository import normalize_ticket, ticket_asset_ids_query
 from app.dependencies.resolver import CONFIDENCE_RANK, coverage_by_package
 from app.dependencies.schemas import (
     GraphEdge,
@@ -263,8 +264,78 @@ def _pkg_node(name: str, expanded: bool, coverage: dict) -> GraphNode:
     )
 
 
+TICKET_SEED = "ticket:"
+TICKET_MAX_LEN = 64  # asset_ticket.ticket is String(64): anything longer can never match
+
+
+class _TicketScope:
+    """Package seeds given as ``ticket:<T>``.
+
+    ``seeds``: the packages that hold a non-removed asset carrying ``T`` (whole name,
+    case-insensitive). ``restricted``: those of them not also seeded plainly; in such a package
+    only the entities with one of its seeding tickets count (edges, neighbours, expansion).
+    """
+
+    def __init__(self, session: Session, instance_id: str, raw_seeds: list[str], plain: set[str]):
+        self.instance_id = instance_id
+        self.seeds: list[str] = []
+        self.restricted: dict[str, set[str]] = {}
+        for raw in dict.fromkeys(raw_seeds):
+            if not raw.startswith(TICKET_SEED):
+                continue
+            ticket = normalize_ticket(raw[len(TICKET_SEED):])
+            if not ticket or len(ticket) > TICKET_MAX_LEN:
+                continue  # never a match: no error, just nothing
+            pkgs = session.execute(
+                select(Asset.package_name).where(
+                    Asset.instance_id == instance_id, Asset.removed_at.is_(None),
+                    Asset.id.in_(ticket_asset_ids_query(instance_id, ticket)),
+                ).distinct().order_by(Asset.package_name)
+            ).scalars()
+            for p in pkgs:
+                self.seeds.append(p)
+                if p not in plain:
+                    self.restricted.setdefault(p, set()).add(ticket)
+
+    def allowed_assets(self):
+        """Subquery: ids of the entities that count inside the restricted packages."""
+        by_ticket: dict[str, list[str]] = {}
+        for p, tickets in self.restricted.items():
+            for t in tickets:
+                by_ticket.setdefault(t, []).append(p)
+        return select(Asset.id).where(
+            Asset.instance_id == self.instance_id, Asset.removed_at.is_(None),
+            or_(*(
+                and_(Asset.package_name.in_(sorted(ps)),
+                     Asset.id.in_(ticket_asset_ids_query(self.instance_id, t)))
+                for t, ps in sorted(by_ticket.items())
+            )),
+        )
+
+    def side(self, pkg_col, asset_col):
+        """Condition: this endpoint is outside every restricted package, or a ticketed entity."""
+        names = sorted(self.restricted)
+        return or_(pkg_col.is_(None), pkg_col.not_in(names), asset_col.in_(self.allowed_assets()))
+
+    def dependency_cond(self):
+        """Dependency rows that count: each endpoint in a restricted package is ticketed.
+        ``None`` when nothing is restricted (the query stays exactly as without tickets)."""
+        if not self.restricted:
+            return None
+        return and_(
+            self.side(Dependency.source_package, Dependency.source_asset_id),
+            self.side(Dependency.target_package, Dependency.target_asset_id),
+        )
+
+    def asset_cond(self):
+        if not self.restricted:
+            return None
+        return self.side(Asset.package_name, Asset.id)
+
+
 def _aggregate_package_edges(
-    session: Session, instance_id: str, frontier: list[str], direction: str, f: GraphFilters
+    session: Session, instance_id: str, frontier: list[str], direction: str, f: GraphFilters,
+    restrict=None,
 ) -> list[tuple]:
     """SQL aggregation: rows of (src_pkg, tgt_pkg|None, ref|None, rel, conf, method,
     status, count, has_error)."""
@@ -285,6 +356,8 @@ def _aggregate_package_edges(
         stmt = select(*cols, func.count(), err).where(
             Dependency.instance_id == instance_id, or_(*conds)
         )
+        if restrict is not None:
+            stmt = stmt.where(restrict)
         if f.asset_types:
             src_a, tgt_a = aliased(Asset), aliased(Asset)
             stmt = (
@@ -317,7 +390,12 @@ def build_package_graph(session: Session, req: GraphRequest) -> GraphResponse:
             select(Package.name).where(Package.instance_id == req.instance_id)
         ).scalars()
     )
-    seeds = [s for s in dict.fromkeys(req.seeds) if s in known]
+    plain = {s for s in req.seeds if not s.startswith(TICKET_SEED) and s in known}
+    tickets = _TicketScope(session, req.instance_id, req.seeds, plain)
+    restrict = tickets.dependency_cond()
+    # plain seeds first (request order), then the packages found by ticket (by name)
+    named = [s for s in req.seeds if not s.startswith(TICKET_SEED)]
+    seeds = [s for s in dict.fromkeys([*named, *tickets.seeds]) if s in known]
     visited: set[str] = set()
     frontier: list[str] = []
     for s in seeds:
@@ -330,7 +408,9 @@ def build_package_graph(session: Session, req: GraphRequest) -> GraphResponse:
         if not frontier:
             break
         fset = set(frontier)
-        rows = _aggregate_package_edges(session, req.instance_id, frontier, req.direction, f)
+        rows = _aggregate_package_edges(
+            session, req.instance_id, frontier, req.direction, f, restrict
+        )
         nxt: list[str] = []
         for row in rows:
             src, tgt = row[0], row[1]
@@ -359,7 +439,7 @@ def build_package_graph(session: Session, req: GraphRequest) -> GraphResponse:
         frontier = nxt
 
     expanded_pkgs = expand & visited
-    covered = _expand_related(session, req, acc, visited) if req.expand_related else set()
+    covered = _expand_related(session, req, acc, visited, tickets) if req.expand_related else set()
     # Aggregated package edges (skip those touching expanded packages and self loops).
     for src, tgt, ref, rel, conf, method, status, cnt, err in edge_rows:
         if src in expanded_pkgs or tgt in expanded_pkgs or src == tgt or (src, tgt) in covered:
@@ -376,7 +456,7 @@ def build_package_graph(session: Session, req: GraphRequest) -> GraphResponse:
         acc.add_edge(f"pkg:{src}", tnode, rel, conf, status, [method], cnt, bool(err))
 
     if expanded_pkgs:
-        _expand(session, req, acc, visited, expanded_pkgs)
+        _expand(session, req, acc, visited, expanded_pkgs, tickets)
 
     cov = coverage_by_package(session, req.instance_id, list(visited))
     for node in acc.nodes.values():
@@ -389,7 +469,7 @@ RELATED_CAP = 25  # counterpart entities listed per entity (hover info)
 
 
 def _expand_related(
-    session: Session, req: GraphRequest, acc: _Acc, visited: set[str]
+    session: Session, req: GraphRequest, acc: _Acc, visited: set[str], tickets: _TicketScope
 ) -> set[tuple[str, str]]:
     """Add only the entities of a package that are related to a reference (anchor) package.
 
@@ -412,6 +492,8 @@ def _expand_related(
         Dependency.target_asset_id.is_not(None),
         tuple_(Dependency.source_package, Dependency.target_package).in_(sorted(pairs)),
     )
+    if (restrict := tickets.dependency_cond()) is not None:
+        stmt = stmt.where(restrict)
     stmt = _edge_filters(stmt, f).order_by(Dependency.id).limit(EXPANSION_ROW_CAP + 1)
     rows = list(session.execute(stmt).scalars())
     if len(rows) > EXPANSION_ROW_CAP:
@@ -463,7 +545,8 @@ def _expand_related(
 
 
 def _expand(
-    session: Session, req: GraphRequest, acc: _Acc, visited: set[str], expanded: set[str]
+    session: Session, req: GraphRequest, acc: _Acc, visited: set[str], expanded: set[str],
+    tickets: _TicketScope,
 ) -> None:
     f = req.filters
     stmt = select(Dependency).where(
@@ -472,6 +555,8 @@ def _expand(
         Dependency.source_package.in_(visited),
         or_(Dependency.target_package.is_(None), Dependency.target_package.in_(visited)),
     )
+    if (restrict := tickets.dependency_cond()) is not None:
+        stmt = stmt.where(restrict)
     stmt = _edge_filters(stmt, f).order_by(Dependency.id).limit(EXPANSION_ROW_CAP + 1)
     rows = list(session.execute(stmt).scalars())
     if len(rows) > EXPANSION_ROW_CAP:
@@ -531,6 +616,8 @@ def _expand(
     )
     if f.asset_types:
         stmt2 = stmt2.where(Asset.asset_type.in_(f.asset_types))
+    if (only := tickets.asset_cond()) is not None:
+        stmt2 = stmt2.where(only)
     stmt2 = stmt2.order_by(Asset.qualified_name).limit(budget + len(acc.nodes) + 1)
     for a in session.execute(stmt2).scalars():
         if f"asset:{a.id}" in acc.nodes:

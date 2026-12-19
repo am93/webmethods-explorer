@@ -32,7 +32,8 @@ Credentials are never returned.
 - `POST /dependencies/graph` body `GraphRequest`:
   ```
   { instance_id, level: "package"|"entity",
-    seeds: [asset_id | package name],      // entity ids for level=entity, package names for level=package
+    seeds: [asset_id | package name | "ticket:<TICKET>"],  // entity ids for level=entity; package
+                                           // names and/or ticket seeds for level=package (see below)
     direction: "outgoing"|"incoming"|"both", depth: int (1..10, default 1),
     expand_packages: [name],               // packages shown as expanded (their assets as nodes)
     filters: { asset_types?:[], packages?:[], relationship_types?:[], discovery_methods?:[],
@@ -47,6 +48,17 @@ Credentials are never returned.
               discovery_methods:[...], count: int /*aggregated edges*/, has_error: bool }],
     truncated: bool, stats: {nodes,edges,unresolved} }
   ```
+  Ticket seeds (level=package only): a seed `ticket:<TICKET>` stands for every package that holds a
+  non-removed asset carrying that ticket number (from the `node_comment` change lines, the team's own
+  convention, not an IS format; matched whole and case-insensitively, `ticket:xyz-1234` finds
+  `XYZ-1234`, never `XYZ-12340`). It can be mixed with plain package names. In a package seeded by a
+  ticket only the entities with that ticket count as references: an edge counts only when each of its
+  endpoints that lies in such a package is an entity with the ticket (a neighbour package's side is
+  unrestricted unless it is itself ticket-seeded). This applies alike to the aggregated package edges
+  and their `count`, to neighbour discovery, to `expand_packages` (only the ticketed entities are
+  shown) and to `expand_related`. If the same package is also seeded by its plain name, the plain seed
+  wins (no restriction). An unknown, empty, over-long (> 64 chars) or garbage ticket matches nothing:
+  the graph is empty, never an error.
   Node ids: `pkg:<name>`, `asset:<asset_id>`, `unres:<hash of target_ref>`. Edge ids: `<source>-><target>:<relationship_type>`. No duplicate nodes/edges; cycles allowed.
 - `POST /dependencies/impact` body `{asset_ids:[...], max_depth:int(default 5), max_nodes:int}` -> `{levels:[{depth,asset_ids:[...]}], assets:[AssetOut-lite], truncated}` (transitive INCOMING dependents).
 
