@@ -13,6 +13,7 @@ import uvicorn
 from app.config import get_settings
 from app.main import create_app
 from app.portable.paths import resolve_paths
+from app.security import LOOPBACK_HOSTS, host_name
 from app.services.backup_service import apply_pending_restore
 
 
@@ -45,6 +46,10 @@ def main() -> int:
     paths = resolve_paths().ensure()
     setup_logging(paths.logs, settings.log_level)
     log = logging.getLogger("wm_explorer")
+    if host_name(settings.host) not in LOOPBACK_HOSTS and not settings.allow_remote:
+        print(f"Refusing to listen on {settings.host}: the app has no login and is meant for this computer "
+              "only. Set WM_EXPLORER_ALLOW_REMOTE=true if you really want that.", file=sys.stderr)
+        return 2
     try:
         apply_pending_restore(paths)  # swap in a staged DB restore before the DB is opened
         port = find_free_port(settings.host, settings.port)

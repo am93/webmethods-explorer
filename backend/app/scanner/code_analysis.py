@@ -13,6 +13,7 @@ import binascii
 import hashlib
 import os
 import re
+import stat
 import zlib
 from bisect import bisect_right
 from collections.abc import Iterable
@@ -105,8 +106,8 @@ def find_names(text: str, known: set[str]) -> list[tuple[str, int]]:
 
 # --- IRTNODE_PROPERTY: adapter / connection settings, base64 encoded in node.ndf (format UNVERIFIED) -------
 IRT_FIELD = "IRTNODE_PROPERTY"
-MAX_B64_CHARS = 8_000_000
-MAX_DECODED = 8_000_000
+MAX_B64_CHARS = 2_000_000  # a real adapter blob is a few KB
+MAX_DECODED = 1_000_000
 _B64_OK = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
 _NONPRINT_RE = re.compile(r"[^\x20-\x7e\u00a0-\uffff\t]+")
 
@@ -114,19 +115,34 @@ _NONPRINT_RE = re.compile(r"[^\x20-\x7e\u00a0-\uffff\t]+")
 _XML_BREAKS = ("&#xD;", "&#xA;", "&#13;", "&#10;", "&#xd;", "&#xa;", "\r", "\n", " ", "\t")
 
 
+MAX_PAYLOADS_PER_FILE = 200
+
+
 def irtnode_payloads(text: str):
-    """Yield (base64 text, line) of every IRTNODE_PROPERTY value in a node file."""
+    """Yield (base64 text, line) of every IRTNODE_PROPERTY value in a node file. Linear in len(text): the
+    search resumes after each value it consumed, and stops at the first marker with no value after it."""
     pos = text.find(IRT_FIELD)
-    while pos != -1:
+    line, line_pos, yielded, budget = 1, 0, 0, 4 * MAX_B64_CHARS
+    while pos != -1 and yielded < MAX_PAYLOADS_PER_FILE:
         gt = text.find(">", pos)
-        lt = text.find("<", gt + 1) if gt != -1 else -1
-        if gt != -1 and lt != -1 and 0 < lt - gt - 1 <= MAX_B64_CHARS and text[gt - 1] != "/":
+        if gt == -1:
+            return
+        lt = text.find("<", gt + 1)
+        if lt == -1:
+            return
+        if 0 < lt - gt - 1 <= MAX_B64_CHARS and text[gt - 1] != "/":
             payload = text[gt + 1 : lt]
+            budget -= len(payload)
+            if budget < 0:
+                return
             for brk in _XML_BREAKS:  # line breaks inside the value, plain or as XML character references
                 payload = payload.replace(brk, "")
             if payload and all(c in _B64_OK for c in payload):
-                yield payload, text.count("\n", 0, pos) + 1
-        pos = text.find(IRT_FIELD, pos + len(IRT_FIELD))
+                line += text.count("\n", line_pos, pos)
+                line_pos = pos
+                yielded += 1
+                yield payload, line
+        pos = text.find(IRT_FIELD, lt)
 
 
 def _printable_runs(text: str) -> list[str]:
@@ -198,10 +214,22 @@ def names_in_decoded(
 
 
 def _read(path: Path) -> str | None:
+    """Text of a regular file of at most MAX_FILE_BYTES, else None. Never follows a link and never blocks
+    on a FIFO/device (O_NONBLOCK, then the opened handle must be a regular file); bounded read."""
     try:
-        if path.is_symlink() or path.stat().st_size > MAX_FILE_BYTES:
-            return None
-        return path.read_bytes().decode("utf-8", errors="replace")
+        flags = os.O_RDONLY
+        for extra in ("O_NOFOLLOW", "O_NONBLOCK", "O_BINARY"):  # absent on some platforms
+            flags |= getattr(os, extra, 0)
+        fd = os.open(path, flags)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES:
+                return None
+            with os.fdopen(fd, "rb", closefd=False) as f:
+                data = f.read(MAX_FILE_BYTES + 1)
+        finally:
+            os.close(fd)
+        return None if len(data) > MAX_FILE_BYTES else data.decode("utf-8", errors="replace")
     except OSError:
         return None
 
@@ -249,19 +277,43 @@ def package_fingerprint(pkg_dir: Path, assets: Iterable[CodeAsset]) -> str:
 # one service is attributed to THAT service only. Names outside the service methods (helpers, fields) could
 # belong to any service of the class and are attributed to all of them (never less than before).
 _DELIM = re.compile(r"//|/\*|\"|'|[{}]")
-_STR = re.compile(r'"(?:\\.|[^"\\\n])*"')
-_CHR = re.compile(r"'(?:\\.|[^'\\\n])*'")
-_CALL = re.compile(r"([A-Za-z_$][\w$]*)\s*\(")
+_QUOTE_END = {'"': re.compile(r'[\\"]'), "'": re.compile(r"[\\']")}
+MAX_HEADER = 2000  # characters of a method header that are looked at
+
+
+def _skip_quoted(text: str, pos: int, quote: str, eol: int) -> int:
+    """Index just after the string/char literal opening at ``pos`` (``eol``: end of its line). A literal never
+    spans a line, so an unterminated one ends at the line end (never re-scanned: linear)."""
+    pat = _QUOTE_END[quote]
+    j = pos + 1
+    while True:
+        m = pat.search(text, j, eol)
+        if m is None:
+            return eol
+        if m.group() == quote:
+            return m.end()
+        j = m.end() + 1  # backslash: skip the escaped character
 
 
 def _member_name(header: str) -> str | None:
     """Name of the method whose header (the text before its '{') is given; None for blocks and classes."""
+    header = header[-MAX_HEADER:]
     header = header[header.rfind(";") + 1 :]
     cut = header.find("throws")
     if cut != -1:
         header = header[:cut]
-    found = _CALL.findall(header)
-    return found[-1] if found else None
+    k = header.rfind("(")
+    while k != -1:
+        j = k
+        while j > 0 and header[j - 1].isspace():
+            j -= 1
+        e = j
+        while j > 0 and (header[j - 1].isalnum() or header[j - 1] in "_$"):
+            j -= 1
+        if j < e and not header[j].isdigit():
+            return header[j:e]
+        k = header.rfind("(", 0, k)
+    return None
 
 
 def java_members(text: str) -> list[tuple[str, int, int]]:
@@ -273,6 +325,7 @@ def java_members(text: str) -> list[tuple[str, int, int]]:
     start = 0
     i = 0
     n = len(text)
+    eol = -1  # end of the current line, found once per line (not once per quote)
     while i < n:
         m = _DELIM.search(text, i)
         if m is None:
@@ -284,15 +337,15 @@ def java_members(text: str) -> list[tuple[str, int, int]]:
         elif tok == "/*":
             j = text.find("*/", pos + 2)
             i = n if j == -1 else j + 2
-        elif tok == '"':
-            mm = _STR.match(text, pos)
-            i = mm.end() if mm else pos + 1
-        elif tok == "'":
-            mm = _CHR.match(text, pos)
-            i = mm.end() if mm else pos + 1
+        elif tok in ('"', "'"):
+            if eol < pos:
+                eol = text.find("\n", pos)
+                if eol == -1:
+                    eol = n
+            i = _skip_quoted(text, pos, tok, eol)
         elif tok == "{":
             if depth == 1:
-                name, start = _member_name(text[header_start:pos]), pos + 1
+                name, start = _member_name(text[max(header_start, pos - MAX_HEADER) : pos]), pos + 1
             elif depth == 0:
                 header_start = pos + 1
             depth += 1

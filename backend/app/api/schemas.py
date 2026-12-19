@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.security import sanitize_raw
 from app.services.scan_config import MAX_CONCURRENCY, MIN_CONCURRENCY, is_valid_concurrency
 
 MAX_LIMIT = 500
@@ -120,6 +121,11 @@ class AssetOut(BaseModel):
 
 class AssetDetail(AssetOut):
     raw: dict[str, Any] | None
+
+    @field_validator("raw")
+    @classmethod
+    def _redact(cls, v):  # data stored by older versions may still hold secret-looking values
+        return sanitize_raw(v)
 
 
 class AssetTypeCount(BaseModel):

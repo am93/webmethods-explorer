@@ -30,6 +30,12 @@ class AppPaths:
     def ensure(self) -> AppPaths:
         for d in (self.home, self.config, self.data, self.logs, self.backups):
             d.mkdir(parents=True, exist_ok=True)
+        if os.name == "posix":  # the cache holds package paths and contents: this user only
+            for d in (self.config, self.data, self.logs, self.backups):
+                try:
+                    d.chmod(0o700)
+                except OSError:
+                    pass
         return self
 
 

@@ -74,6 +74,8 @@ def _sqlite_copy(src_path: Path, dest: Path) -> None:
         raise
     finally:
         src.close()
+    if os.name == "posix":
+        os.chmod(tmp, 0o600)
     os.replace(tmp, dest)
 
 

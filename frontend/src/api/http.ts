@@ -24,7 +24,12 @@ export async function request<T>(method: string, path: string, body?: unknown, s
   const res = await fetch(path, {
     method,
     signal,
-    headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+    // The custom header cannot be sent by another web page without a CORS preflight (which the server never
+    // allows): it is what the server requires on every state-changing request (CSRF defence).
+    headers: {
+      "X-Requested-With": "wm-explorer",
+      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+    },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const text = await res.text();

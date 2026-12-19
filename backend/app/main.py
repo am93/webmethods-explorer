@@ -21,8 +21,17 @@ from app.api import (
     settings,
 )
 from app.api import assets as assets_api
+from app.config import get_settings
 from app.database.database import create_db_engine, make_session_factory, run_migrations
 from app.portable.paths import AppPaths, resolve_paths, static_dir
+from app.security import (
+    LOOPBACK_HOSTS,
+    RequestGuard,
+    SecurityHeaders,
+    host_name,
+    inline_script_hashes,
+    security_headers,
+)
 from app.services import scan_service, scheduler
 from app.version import __version__
 
@@ -47,7 +56,9 @@ def create_app(paths: AppPaths | None = None, static: Path | None = None) -> Fas
         await scan_service.shutdown(app)
         engine.dispose()
 
-    app = FastAPI(title="webMethods Explorer", version=__version__, lifespan=lifespan)
+    # /docs and /redoc load their JavaScript from a CDN: not offered (the OpenAPI document itself stays).
+    app = FastAPI(title="webMethods Explorer", version=__version__, lifespan=lifespan,
+                  docs_url=None, redoc_url=None)
     routers = (
         application, instances, packages, assets_api, search,
         dependencies, exports, settings, backups, scans, diagnostics,
@@ -56,6 +67,7 @@ def create_app(paths: AppPaths | None = None, static: Path | None = None) -> Fas
         app.include_router(module.router)
 
     root = static if static is not None else static_dir()
+    hashes = inline_script_hashes(root / "index.html") if root is not None else []
     if root is not None:
         root = root.resolve()
         assets = root / "assets"
@@ -72,4 +84,12 @@ def create_app(paths: AppPaths | None = None, static: Path | None = None) -> Fas
                 return FileResponse(candidate)
             return FileResponse(root / "index.html")
 
+    # Added last = outermost. Hosts: loopback names (+ the configured host if the user exposed it).
+    allowed = set(LOOPBACK_HOSTS)
+    configured = host_name(get_settings().host)
+    if configured not in ("0.0.0.0", "::"):
+        allowed.add(configured)
+    allowed |= {h.strip().lower() for h in get_settings().allowed_hosts.split(",") if h.strip()}
+    app.add_middleware(SecurityHeaders, headers=security_headers(hashes))
+    app.add_middleware(RequestGuard, allowed_hosts=frozenset(allowed))
     return app

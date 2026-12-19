@@ -13,6 +13,7 @@ from app.database import repository as repo
 from app.database.models import IntegrationServerInstance
 from app.scanner.folder_source import FolderInventorySource
 from app.scanner.inventory_source import SourceError
+from app.security import is_network_path
 
 log = logging.getLogger("wm_explorer.instances")
 router = APIRouter(prefix="/api/instances", tags=["instances"])
@@ -45,7 +46,10 @@ def _apply(inst: IntegrationServerInstance, body: InstanceIn) -> None:
 def _check_folder(body: InstanceIn) -> None:
     cfg = body.scan_config
     if cfg.get("source") == "folder":
-        path = Path(str(cfg.get("folder_path") or "")).expanduser()
+        raw_path = str(cfg.get("folder_path") or "")
+        if is_network_path(raw_path):  # opening a UNC path makes Windows send the user's credentials hash
+            raise HTTPException(422, "Network (UNC) paths are not accepted: use a local or mapped drive")
+        path = Path(raw_path).expanduser()
         if not path.is_absolute() or not path.is_dir():
             raise HTTPException(422, f"Folder not found or not a directory (use an absolute path): {path}")
 
