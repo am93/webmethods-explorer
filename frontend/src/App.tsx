@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import AppLayout from "./components/Layout/AppLayout";
 import PackageBrowser from "./components/PackageTree";
 import EntityDetails from "./components/EntityDetails";
 import DependencyGraph from "./components/DependencyGraph";
 import { Eraser } from "lucide-react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { inventoryApi } from "./api/inventoryApi";
 import { inventoryKeys } from "./hooks/useInventory";
-import { applyAddRequest, emptySeeds, selectionFor, withPackages, type GraphSeeds, type GraphView } from "./stores/graphSeeds";
+import {
+  applyAddRequest, emptySeeds, isTicketSeed, packageSeedCount, seedLabels, selectionFor, withPackages, type GraphSeeds, type GraphView,
+} from "./stores/graphSeeds";
 import { pkgName } from "./stores/graphStore";
 import { selectionStore, useSelection } from "./stores/selectionStore";
 import { useThemeSync } from "./theme/themeStore";
@@ -28,7 +30,7 @@ function GraphPane() {
     lastNonce.current = addRequest.nonce;
     setSeeds((prev) => applyAddRequest(prev, addRequest.assetIds));
     // Assets added at asset level also seed the package view with their packages (capped lookups).
-    const assetIds = addRequest.assetIds.filter((i) => !i.startsWith("pkg:")).slice(0, 50);
+    const assetIds = addRequest.assetIds.filter((i) => !i.startsWith("pkg:") && !isTicketSeed(i)).slice(0, 50);
     if (!assetIds.length) return;
     void Promise.all(
       assetIds.map((id) => qc.fetchQuery({ queryKey: inventoryKeys.asset(id), queryFn: () => inventoryApi.asset(id) }).catch(() => null)),
@@ -40,11 +42,23 @@ function GraphPane() {
 
   useEffect(() => setSeeds(emptySeeds), [instanceId]);
 
+  // Packages put on the graph by a ticket are reference packages too (their ticketed entities are the references).
+  const ticketPackages = useQueries({
+    queries: seeds.tickets.map((t) => ({
+      queryKey: inventoryKeys.packages(instanceId ?? "", t),
+      queryFn: () => inventoryApi.listPackages(instanceId!, t),
+      enabled: !!instanceId,
+    })),
+  });
+  const ticketPkgKey = ticketPackages.map((q) => q.data?.items.map((p) => p.name).join(",") ?? "").join("|");
+  const extraReferences = useMemo(() => [...new Set(ticketPkgKey.split(/[|,]/).filter(Boolean))], [ticketPkgKey]);
+
   const selection = selectionFor(seeds);
   const empty = selection.length === 0;
-  const tab = (v: GraphView, label: string, count: number) => (
+  const tab = (v: GraphView, label: string, count: number, title?: string) => (
     <button
       role="tab"
+      title={title || undefined}
       aria-selected={seeds.view === v}
       onClick={() => setSeeds((p) => ({ ...p, view: v }))}
       className={`rounded px-2 py-0.5 ${seeds.view === v ? "bg-accent/25 text-ink" : "text-muted hover:bg-line hover:text-ink"}`}
@@ -55,18 +69,27 @@ function GraphPane() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div role="tablist" aria-label="Graph level" className="flex items-center gap-1 border-b border-line px-2 py-1 text-xs">
+      <div role="tablist" aria-label="Graph level" className="flex items-center gap-1 whitespace-nowrap border-b border-line px-2 py-1 text-xs">
         <span className="mr-1 text-muted">View</span>
-        {tab("package", "By package", seeds.packages.length)}
+        {tab("package", "By package", packageSeedCount(seeds), seedLabels(seeds).join(", "))}
         {tab("asset", "By asset", seeds.assets.length)}
         <button
           onClick={() => setSeeds(emptySeeds)}
-          disabled={seeds.packages.length === 0 && seeds.assets.length === 0}
+          disabled={packageSeedCount(seeds) === 0 && seeds.assets.length === 0}
           title="Remove everything from the graph (both views)"
           className="ml-2 flex items-center gap-1 rounded px-2 py-0.5 text-muted hover:bg-line hover:text-ink disabled:opacity-40 disabled:hover:bg-transparent"
         >
           <Eraser size={12} aria-hidden /> Clear graph
         </button>
+        {seeds.view === "package" && seeds.tickets.length > 0 && (
+          <span className="ml-1 flex shrink-0 gap-1" aria-label="Ticket seeds">
+            {seeds.tickets.map((t) => (
+              <span key={t} title={`Every package with ${t}; only its entities with ${t} count as references`} className="rounded bg-line px-1.5 font-mono text-[11px] text-ink">
+                Ticket {t}
+              </span>
+            ))}
+          </span>
+        )}
         <span className="ml-2 truncate text-[11px] text-muted">
           {seeds.view === "package"
             ? "One box per package; lines are aggregated dependencies (both directions)."
@@ -77,12 +100,13 @@ function GraphPane() {
         {empty && !MOCK ? (
           <div className="p-4 text-sm text-muted">
             {seeds.view === "package"
-              ? "Right-click a package and choose \u201cAdd package to graph\u201d. It is shown with the packages it depends on and the packages that depend on it."
+              ? "Right-click a package and choose \u201cAdd package to graph\u201d, or enter a ticket number in the Ticket filter and choose \u201cAdd all packages with this ticket to graph\u201d. Packages are shown with the packages they depend on and the packages that depend on them."
               : "Add assets from the tree (double-click, or right-click \u2192 Add to graph)."}
           </div>
         ) : (
           <DependencyGraph
             selection={selection}
+            extraReferences={extraReferences}
             instanceId={instanceId ?? undefined}
             mock={MOCK}
             onSelectNode={(n) => {

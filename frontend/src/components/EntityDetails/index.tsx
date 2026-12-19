@@ -25,6 +25,16 @@ function fmt(ts: string | null) {
   return d ? d.toLocaleString() : ts;
 }
 
+/** A date-only ISO value (`YYYY-MM-DD`) as a local calendar date; `new Date("YYYY-MM-DD")` would be UTC midnight
+ * and show the previous day west of UTC. */
+export function fmtDate(iso: string | null | undefined): string {
+  if (!iso) return "-";
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return iso;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString();
+}
+
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <>
@@ -135,6 +145,24 @@ function Details({ asset }: { asset: AssetDetail }) {
         </Field>
         <Field label="Last scanned">{fmt(asset.last_scanned_at)}</Field>
         <Field label="Last modified">{fmt(asset.last_modified_at)}</Field>
+        {asset.last_change_date && <Field label="Last change">{fmtDate(asset.last_change_date)}</Field>}
+        {(asset.tickets ?? []).length > 0 && (
+          <Field label="Tickets">
+            <span className="flex flex-wrap gap-1">
+              {(asset.tickets ?? []).map((t) => (
+                <button
+                  key={t}
+                  onClick={() => selectionStore.setTicketFilter(t)}
+                  title={`Show only packages and assets with ${t}`}
+                  aria-label={`Filter by ticket ${t}`}
+                  className="rounded bg-line px-1.5 font-mono text-[11px] hover:bg-accent/25 hover:text-ink"
+                >
+                  {t}
+                </button>
+              ))}
+            </span>
+          </Field>
+        )}
         <Field label="Checksum"><span className="font-mono text-[11px]">{asset.checksum ?? "-"}</span></Field>
       </dl>
 

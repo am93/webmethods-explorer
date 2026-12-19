@@ -64,6 +64,10 @@ export interface AssetOut {
   extraction_error: string | null;
   references_error: string | null;
   dependents_error: string | null;
+  /** Latest date (ISO `YYYY-MM-DD`) of the change lines in the node comment, or null. */
+  last_change_date: string | null;
+  /** Ticket numbers (upper-case) named in the change lines of the node comment. */
+  tickets: string[];
 }
 export interface AssetDetail extends AssetOut {
   raw?: unknown;
@@ -105,14 +109,18 @@ export interface SearchQuery {
   q: string;
   instance_id?: string | null;
   filters: SearchFilters;
+  /** Ticket number filter (whole name, case-insensitive); omitted when blank. */
+  ticket?: string;
   limit?: number;
   offset?: number;
 }
 
 export interface InventoryApi {
   listInstances(): Promise<InstanceOut[]>;
-  listPackages(instanceId: string): Promise<Page<PackageOut>>;
-  packageTree(instanceId: string, pkg: string, path: string): Promise<TreeResponse>;
+  /** `ticket` (optional): only the packages holding an asset with that ticket number. */
+  listPackages(instanceId: string, ticket?: string): Promise<Page<PackageOut>>;
+  /** `ticket` (optional): only the assets with that ticket number and the folders leading to them. */
+  packageTree(instanceId: string, pkg: string, path: string, ticket?: string): Promise<TreeResponse>;
   asset(id: string): Promise<AssetDetail>;
   search(query: SearchQuery): Promise<Page<AssetOut>>;
   assetTypes(instanceId: string): Promise<AssetTypeCount[]>;

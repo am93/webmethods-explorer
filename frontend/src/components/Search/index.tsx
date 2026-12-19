@@ -86,22 +86,25 @@ function ResultRow({ a, onReveal }: { a: AssetOut; onReveal: (a: AssetOut) => vo
 }
 
 export function SearchResults({
-  instanceId, value, onReveal,
-}: { instanceId: string | null; value: SearchState; onReveal: (a: AssetOut) => void }) {
+  instanceId, value, ticket = "", onReveal,
+}: { instanceId: string | null; value: SearchState; ticket?: string; onReveal: (a: AssetOut) => void }) {
   // `value` must already be debounced by the caller (this component mounts when typing starts).
   const debounced = value;
   const active = isSearchActive(debounced.q);
   const [limit, setLimit] = useState(PAGE_SIZE);
   // a new query starts again at the first page
-  useEffect(() => setLimit(PAGE_SIZE), [debounced.q, debounced.filters, instanceId]);
-  const { data, isFetching, error } = useInventorySearch({ q: debounced.q, instance_id: instanceId, filters: debounced.filters, limit }, active);
+  useEffect(() => setLimit(PAGE_SIZE), [debounced.q, debounced.filters, instanceId, ticket]);
+  const { data, isFetching, error } = useInventorySearch(
+    { q: debounced.q, instance_id: instanceId, filters: debounced.filters, ...(ticket.trim() ? { ticket: ticket.trim() } : {}), limit },
+    active,
+  );
   if (!active) return <div className="p-3 text-xs text-muted">Type at least 2 characters to search.</div>;
   if (error) return <div role="alert" className="p-3 text-xs text-red-400">Search failed: {(error as Error).message}</div>;
   if (!data) return <div className="p-3 text-xs text-muted">Searching…</div>;
   return (
     <div>
       <div className="px-2 py-1 text-[11px] text-muted" aria-live="polite">
-        {data.total} result{data.total === 1 ? "" : "s"}{data.total > data.items.length ? ` (showing ${data.items.length})` : ""}{isFetching ? " · updating…" : ""}
+        {data.total} result{data.total === 1 ? "" : "s"}{ticket ? ` with ${ticket.toUpperCase()}` : ""}{data.total > data.items.length ? ` (showing ${data.items.length})` : ""}{isFetching ? " · updating…" : ""}
       </div>
       {data.items.length === 0 ? (
         <div className="p-3 text-xs text-muted">No assets match.</div>

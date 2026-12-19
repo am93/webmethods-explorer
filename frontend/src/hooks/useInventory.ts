@@ -4,8 +4,10 @@ import type { SearchQuery } from "../api/inventoryTypes";
 
 export const inventoryKeys = {
   instances: ["inv", "instances"] as const,
-  packages: (iid: string) => ["inv", "packages", iid] as const,
-  tree: (iid: string, pkg: string, path: string) => ["inv", "tree", iid, pkg, path] as const,
+  // The ticket is appended only when set, so prefix invalidation of the unfiltered keys still covers both.
+  packages: (iid: string, ticket = "") => (ticket ? ["inv", "packages", iid, ticket] : ["inv", "packages", iid]) as readonly string[],
+  tree: (iid: string, pkg: string, path: string, ticket = "") =>
+    (ticket ? ["inv", "tree", iid, pkg, path, ticket] : ["inv", "tree", iid, pkg, path]) as readonly string[],
   asset: (id: string) => ["inv", "asset", id] as const,
   assetTypes: (iid: string) => ["inv", "asset-types", iid] as const,
   problems: (iid: string, pkg: string) => ["inv", "problems", iid, pkg] as const,
@@ -14,8 +16,13 @@ export const inventoryKeys = {
 
 export const useInstances = () => useQuery({ queryKey: inventoryKeys.instances, queryFn: inventoryApi.listInstances });
 
-export const usePackages = (iid: string | null) =>
-  useQuery({ queryKey: inventoryKeys.packages(iid ?? ""), queryFn: () => inventoryApi.listPackages(iid!), enabled: !!iid });
+/** `ticket` must already be trimmed; blank = all packages. */
+export const usePackages = (iid: string | null, ticket = "") =>
+  useQuery({
+    queryKey: inventoryKeys.packages(iid ?? "", ticket),
+    queryFn: () => inventoryApi.listPackages(iid!, ticket || undefined),
+    enabled: !!iid,
+  });
 
 export const PROBLEM_LIMIT = 200;
 export const useProblemAssets = (iid: string | null, pkg: string) =>

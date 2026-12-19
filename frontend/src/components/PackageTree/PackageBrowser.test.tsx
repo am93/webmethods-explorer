@@ -127,3 +127,43 @@ test("package list can be filtered by name and status, and sorted", async () => 
   fireEvent.change(screen.getByLabelText("Filter packages by status"), { target: { value: "disabled" } });
   expect(order()).toEqual(["NeverScannedPkg"]);
 });
+
+test("the Ticket filter shows only packages and entities with that ticket and can add them to the graph", async () => {
+  renderBrowser();
+  await screen.findByRole("treeitem", { name: /OrderPkg/ });
+  const field = screen.getByLabelText("Ticket");
+  expect(field).toHaveAttribute("placeholder", "XYZ-1234");
+  expect(screen.queryByRole("button", { name: "Add all packages with this ticket to graph" })).toBeNull();
+  fireEvent.change(field, { target: { value: " xyz-1234 " } });
+  // debounced like the search box, then only the packages with the ticket are listed
+  expect(await screen.findByText("2 packages with XYZ-1234")).toBeInTheDocument();
+  expect(screen.getAllByRole("treeitem").map((e) => /^(\w+Pkg)/.exec(e.textContent ?? "")?.[1])).toEqual(["CommonPkg", "OrderPkg"]);
+  // expanding shows only the entities with the ticket (and the folders leading to them)
+  fireEvent.click(item("OrderPkg"));
+  fireEvent.click(await screen.findByText("orders"));
+  fireEvent.click(await screen.findByText("api"));
+  expect(await screen.findByText("createOrder")).toBeInTheDocument();
+  expect(screen.getByText("cancelOrder")).toBeInTheDocument();
+  expect(screen.queryByText("legacySubmit")).toBeNull();
+  expect(screen.queryByText("docs")).toBeNull();
+  expect(screen.queryByText("rootService")).toBeNull();
+  // the button puts the ticket seed on the graph
+  fireEvent.click(screen.getByRole("button", { name: "Add all packages with this ticket to graph" }));
+  expect(selectionStore.getState().addRequest?.assetIds).toEqual(["ticket:XYZ-1234"]);
+  expect(screen.getByRole("status")).toHaveTextContent(/Ticket XYZ-1234: its packages added to the graph/);
+  // an unknown ticket lists nothing (and no button); clearing restores the normal list
+  fireEvent.change(field, { target: { value: "XYZ-9" } });
+  expect(await screen.findByText(/No packages with ticket/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Add all packages with this ticket to graph" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Clear ticket filter" }));
+  expect(await screen.findByText("4 packages")).toBeInTheDocument();
+});
+
+test("a whitespace-only ticket is no filter", async () => {
+  renderBrowser();
+  await screen.findByRole("treeitem", { name: /OrderPkg/ });
+  fireEvent.change(screen.getByLabelText("Ticket"), { target: { value: "   " } });
+  await new Promise((r) => setTimeout(r, 350));
+  expect(screen.getByText("4 packages")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Add all packages with this ticket to graph" })).toBeNull();
+});

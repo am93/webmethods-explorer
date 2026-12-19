@@ -2,6 +2,12 @@ import { request } from "./http";
 import type { InventoryApi, Page, PackageOut, SearchQuery } from "./inventoryTypes";
 import { mockInventoryApi } from "../components/PackageTree/mockInventory";
 
+/** `&ticket=<T>` with the trimmed ticket, or "" when it is blank (a blank ticket would mean no filter). */
+export function ticketParam(ticket: string | null | undefined): string {
+  const t = (ticket ?? "").trim();
+  return t ? `&ticket=${encodeURIComponent(t)}` : "";
+}
+
 /** Build the GET /search query string; empty filters are omitted. */
 export function buildSearchParams(query: SearchQuery): URLSearchParams {
   const p = new URLSearchParams();
@@ -12,6 +18,8 @@ export function buildSearchParams(query: SearchQuery): URLSearchParams {
   if (f.type) p.set("type", f.type);
   if (f.deprecated !== "any") p.set("deprecated", f.deprecated);
   if (f.extraction_status) p.set("extraction_status", f.extraction_status);
+  const ticket = query.ticket?.trim();
+  if (ticket) p.set("ticket", ticket);
   p.set("limit", String(query.limit ?? 50));
   p.set("offset", String(query.offset ?? 0));
   return p;
@@ -27,19 +35,20 @@ const enc = encodeURIComponent;
 
 const realApi: InventoryApi = {
   listInstances: () => get("/api/instances"),
-  listPackages: async (iid) => {
+  listPackages: async (iid, ticket) => {
     // The API caps a page at 500: read all pages so large folders are not silently truncated.
-    const first = await get<Page<PackageOut>>(`/api/instances/${enc(iid)}/packages?limit=500&offset=0`);
+    const t = ticketParam(ticket);
+    const first = await get<Page<PackageOut>>(`/api/instances/${enc(iid)}/packages?limit=500&offset=0${t}`);
     const items = [...first.items];
     while (items.length < first.total) {
-      const page = await get<Page<PackageOut>>(`/api/instances/${enc(iid)}/packages?limit=500&offset=${items.length}`);
+      const page = await get<Page<PackageOut>>(`/api/instances/${enc(iid)}/packages?limit=500&offset=${items.length}${t}`);
       if (!page.items.length) break;
       items.push(...page.items);
     }
     return { ...first, items };
   },
-  packageTree: (iid, pkg, path) =>
-    get(`/api/instances/${enc(iid)}/packages/${enc(pkg)}/tree?path=${enc(path)}`),
+  packageTree: (iid, pkg, path, ticket) =>
+    get(`/api/instances/${enc(iid)}/packages/${enc(pkg)}/tree?path=${enc(path)}${ticketParam(ticket)}`),
   asset: (id) => get(`/api/assets/${enc(id)}`),
   search: (q) => get(`/api/search?${buildSearchParams(q)}`),
   problemAssets: (iid, pkg, limit) =>

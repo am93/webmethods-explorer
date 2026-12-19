@@ -21,12 +21,14 @@ export interface DependencyGraphProps {
   /** Instance to query; optional only in mock mode. */
   instanceId?: string;
   mock?: boolean;
+  /** Packages that count as reference packages besides the `pkg:` seeds (e.g. the packages of a ticket seed). */
+  extraReferences?: string[];
 }
 
 interface Menu { node: GraphNode; x: number; y: number }
 
-function Inner({ selection, onSelectNode, instanceId, mock }: DependencyGraphProps) {
-  const g = useGraph({ instanceId, selection, mock });
+function Inner({ selection, onSelectNode, instanceId, mock, extraReferences }: DependencyGraphProps) {
+  const g = useGraph({ instanceId, selection, mock, extraReferences });
   const theme = useTheme();
   const tokens = theme.tokens;
   const rf = useReactFlow();

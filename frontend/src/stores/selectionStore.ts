@@ -23,6 +23,8 @@ export interface SelectionState {
   /** Latest "add to graph" request; consumers compare `nonce` with the last one they handled. */
   addRequest: AddToGraphRequest | null;
   revealRequest: RevealRequest | null;
+  /** Text of the Ticket filter field (raw; trimmed and debounced by its consumers). Kept across instances. */
+  ticketFilter: string;
 }
 
 const initial: SelectionState = {
@@ -33,6 +35,7 @@ const initial: SelectionState = {
   activePackage: null,
   addRequest: null,
   revealRequest: null,
+  ticketFilter: "",
 };
 
 let state: SelectionState = initial;
@@ -66,6 +69,7 @@ export const selectionStore = {
   requestAddToGraph(assetIds: string[]) {
     if (assetIds.length) set({ addRequest: { nonce: ++nonce, assetIds } });
   },
+  setTicketFilter: (ticketFilter: string) => set({ ticketFilter }),
   requestReveal(r: Omit<RevealRequest, "nonce">) {
     set({ revealRequest: { ...r, nonce: ++nonce } });
   },

@@ -4,14 +4,16 @@ import { X, ArrowDown, ArrowUp, ChevronRight, Copy, Eye, Folder, FolderOpen, Lay
 import { inventoryApi } from "../../api/inventoryApi";
 import type { AssetOut } from "../../api/inventoryTypes";
 import { inventoryKeys, useInstances, usePackages } from "../../hooks/useInventory";
-import { addPackageToGraph } from "./addPackage";
+import { addPackageToGraph, addTicketToGraph } from "./addPackage";
 import {
   SORT_LABEL, STATUS_LABEL, defaultPackageView, filterSortPackages,
   type PackageViewState, type SortKey, type StatusFilter,
 } from "./packageView";
 import { selectionStore, useSelection } from "../../stores/selectionStore";
 import { SearchControls, SearchResults } from "../Search";
+import TicketFilter from "../Search/TicketFilter";
 import { emptySearch, useDebouncedValue, type SearchState } from "../Search/searchState";
+import { ticketOf, ticketSeed } from "../../stores/graphSeeds";
 import { dialogStore } from "../Instances/dialogStore";
 import ScanChip from "../Scans/ScanChip";
 import { AssetTypeIcon } from "./assetIcon";
@@ -41,9 +43,10 @@ function scanIndicator(row: Row) {
   return { cls: "bg-emerald-400", label: `Scanned ${p.last_scanned_at}` };
 }
 
-function PackageTree({ instanceId }: { instanceId: string }) {
+/** `ticket`: trimmed Ticket filter ("" = none); only packages / entities with that ticket are listed. */
+function PackageTree({ instanceId, ticket }: { instanceId: string; ticket: string }) {
   const qc = useQueryClient();
-  const packages = usePackages(instanceId);
+  const packages = usePackages(instanceId, ticket);
   const selected = useSelection((s) => s.selectedAssetIds);
   const anchor = useSelection((s) => s.anchorAssetId);
   const selectedSet = useMemo(() => new Set(selected), [selected]);
@@ -63,8 +66,8 @@ function PackageTree({ instanceId }: { instanceId: string }) {
   const serverEntries = Object.entries(expanded).filter(([, m]) => !m.local);
   const levelQueries = useQueries({
     queries: serverEntries.map(([, m]) => ({
-      queryKey: inventoryKeys.tree(instanceId, m.pkg, m.path),
-      queryFn: () => inventoryApi.packageTree(instanceId, m.pkg, m.path),
+      queryKey: inventoryKeys.tree(instanceId, m.pkg, m.path, ticket),
+      queryFn: () => inventoryApi.packageTree(instanceId, m.pkg, m.path, ticket || undefined),
     })),
   });
   const children: Record<string, ChildState> = {};
@@ -245,17 +248,23 @@ function PackageTree({ instanceId }: { instanceId: string }) {
 
   if (packages.isLoading) return <div className="p-3 text-xs text-muted">Loading packages…</div>;
   if (packages.error) return <div role="alert" className="p-3 text-xs text-red-400">Failed to load packages: {(packages.error as Error).message}</div>;
+  const ticketLabel = ticket ? ticketOf(ticketSeed(ticket)) : "";
+  if (!allPackages.length && ticket) {
+    return (
+      <div className="p-3 text-xs text-muted">
+        No packages with ticket <span className="font-mono">{ticketLabel}</span>.{" "}
+        <button className="text-accent underline" onClick={() => selectionStore.setTicketFilter("")}>Clear ticket</button>
+      </div>
+    );
+  }
   if (!allPackages.length) return <div className="p-3 text-xs text-muted">No packages found. Run a scan to populate the inventory.</div>;
   const filtered = shownPackages.length !== allPackages.length;
+  const countText = `${filtered ? `${shownPackages.length} of ${allPackages.length}` : allPackages.length} package${!filtered && allPackages.length === 1 ? "" : "s"}${ticket ? ` with ${ticketLabel}` : ""}`;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center justify-between border-b border-line px-2 py-1 text-[11px] text-muted">
-        <span>
-          {selected.length
-            ? `${selected.length} selected`
-            : `${filtered ? `${shownPackages.length} of ${allPackages.length}` : allPackages.length} packages`}
-        </span>
+        <span className="min-w-0 truncate">{selected.length ? `${selected.length} selected` : countText}</span>
         <button
           aria-pressed={groupByType}
           onClick={() => setGroupByType((v) => !v)}
@@ -265,6 +274,17 @@ function PackageTree({ instanceId }: { instanceId: string }) {
           <Layers size={12} /> Group by type
         </button>
       </div>
+      {ticket && (
+        <div className="border-b border-line px-2 py-1">
+          <button
+            onClick={() => setNotice(addTicketToGraph(ticket))}
+            title={`Put every package with ${ticketLabel} on the graph; only its entities with ${ticketLabel} count as references`}
+            className="flex w-full items-center justify-center gap-1 rounded border border-accent/60 bg-accent/20 px-2 py-0.5 text-xs text-ink hover:bg-accent/25"
+          >
+            <Plus size={12} aria-hidden /> Add all packages with this ticket to graph
+          </button>
+        </div>
+      )}
       <div className="flex flex-col gap-1 border-b border-line px-2 py-1.5">
         <div className="relative">
           <input
@@ -393,6 +413,7 @@ export default function PackageBrowser() {
   const [search, setSearch] = useState<SearchState>(emptySearch);
   const list = instances.data;
   const debouncedSearch = useDebouncedValue(search);
+  const ticket = useDebouncedValue(useSelection((s) => s.ticketFilter)).trim();
   const searching = search.q.length > 0;
   const instanceId = storeInstance && list?.some((i) => i.id === storeInstance) ? storeInstance : (list?.[0]?.id ?? null);
 
@@ -445,14 +466,15 @@ export default function PackageBrowser() {
         {instanceId && <div className="mt-1.5"><ScanChip instanceId={instanceId} /></div>}
       </div>
       <SearchControls instanceId={instanceId} value={search} onChange={setSearch} />
+      <TicketFilter />
       {searching && (
         <div className="min-h-0 flex-1 overflow-auto">
-          <SearchResults instanceId={instanceId} value={debouncedSearch} onReveal={onReveal} />
+          <SearchResults instanceId={instanceId} value={debouncedSearch} ticket={ticket} onReveal={onReveal} />
         </div>
       )}
       {instanceId && (
         <div className={searching ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
-          <PackageTree key={instanceId} instanceId={instanceId} />
+          <PackageTree key={instanceId} instanceId={instanceId} ticket={ticket} />
         </div>
       )}
     </div>

@@ -108,15 +108,19 @@ function pruneFilters(f: GraphFilters): GraphFilters {
   return out;
 }
 
-/** Seeds: "pkg:<name>" selects package-level seeds, anything else is an entity id. */
+/**
+ * Seeds: "pkg:<name>" selects package-level seeds (sent as the bare name), "ticket:<T>" is a package-level seed sent
+ * as is (every package with the ticket), anything else is an entity id.
+ */
 export function buildRequest(
   instanceId: string,
   selection: string[],
   state: Pick<GraphState, "direction" | "depth" | "filters" | "expandedPackages"> & { related?: RelatedExpansion[] },
   overrides: Partial<GraphRequest> = {},
 ): GraphRequest {
-  const pkgSeeds = selection.filter((s) => s.startsWith("pkg:")).map((s) => s.slice(4));
-  const entitySeeds = selection.filter((s) => !s.startsWith("pkg:")).map((s) => s.replace(/^asset:/, ""));
+  const isTicket = (s: string) => s.startsWith("ticket:");
+  const pkgSeeds = selection.flatMap((s) => (s.startsWith("pkg:") ? [s.slice(4)] : isTicket(s) ? [s] : []));
+  const entitySeeds = selection.filter((s) => !s.startsWith("pkg:") && !isTicket(s)).map((s) => s.replace(/^asset:/, ""));
   const entity = entitySeeds.length > 0;
   return {
     instance_id: instanceId,

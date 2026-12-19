@@ -12,9 +12,11 @@ export interface UseGraphOptions {
   instanceId?: string;
   selection: string[];
   mock?: boolean;
+  /** Reference packages besides the `pkg:` seeds (the packages of `ticket:` seeds). */
+  extraReferences?: string[];
 }
 
-export function useGraph({ instanceId, selection, mock }: UseGraphOptions) {
+export function useGraph({ instanceId, selection, mock, extraReferences }: UseGraphOptions) {
   const useMock = mock ?? isMockMode();
   const [state, dispatch] = useReducer(graphReducer, initialGraphState);
   const [loading, setLoading] = useState(false);
@@ -90,7 +92,11 @@ export function useGraph({ instanceId, selection, mock }: UseGraphOptions) {
     }
   }, [instanceId, run, state]);
 
-  const references = useMemo(() => (selKey ? selKey.split("|") : []).filter((s) => s.startsWith("pkg:")).map((s) => s.slice(4)), [selKey]);
+  const extraKey = (extraReferences ?? []).join("|");
+  const references = useMemo(() => {
+    const own = (selKey ? selKey.split("|") : []).filter((s) => s.startsWith("pkg:")).map((s) => s.slice(4));
+    return [...new Set([...own, ...(extraKey ? extraKey.split("|") : [])])];
+  }, [selKey, extraKey]);
 
   /** "Expand outgoing/incoming" on a package: show only the entities of its neighbours that relate to it. */
   const expandRelated = useCallback(async (node: GraphNode, direction: "outgoing" | "incoming") => {

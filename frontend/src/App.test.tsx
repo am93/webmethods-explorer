@@ -48,3 +48,34 @@ test("Clear graph removes all seeds from both views and returns to the empty sta
   act(() => selectionStore.requestAddToGraph(["pkg:Gamma"]));
   expect(screen.getByRole("tab", { name: /By package/ })).toHaveTextContent("1");
 });
+
+test("a ticket seed goes to the package view as 'Ticket <T>' and reaches the graph request as ticket:<T>", async () => {
+  selectionStore.reset();
+  const graphBodies: { seeds: string[]; level: string }[] = [];
+  const urls: string[] = [];
+  const pkgPage = { items: [{ id: "p", name: "Acme", asset_count: 1, coverage: { ratio: 1, assets_with_dependency_errors: 0, assets_total: 1 }, enabled: true, last_scanned_at: null }], total: 1, limit: 500, offset: 0 };
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    urls.push(url);
+    if (url.includes("/dependencies/graph")) {
+      graphBodies.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ nodes: [], edges: [], truncated: false, stats: { nodes: 0, edges: 0, unresolved: 0 } }));
+    }
+    if (url === "/api/instances") return new Response(JSON.stringify([{ id: "i1", name: "IS1" }]));
+    if (url.includes("/packages?")) return new Response(JSON.stringify(pkgPage));
+    if (url.includes("asset-types")) return new Response("[]");
+    return new Response(JSON.stringify({ items: [], total: 0, limit: 1, offset: 0 }));
+  }));
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><App /></QueryClientProvider>);
+  await screen.findByRole("treeitem", { name: /Acme/ });
+  act(() => selectionStore.requestAddToGraph(["ticket:XYZ-1234"]));
+  const pkgTab = screen.getByRole("tab", { name: /By package/ });
+  expect(pkgTab).toHaveAttribute("aria-selected", "true");
+  expect(pkgTab).toHaveTextContent("1");
+  expect(screen.getByText("Ticket XYZ-1234")).toBeInTheDocument();
+  await vi.waitFor(() => expect(graphBodies.length).toBeGreaterThan(0));
+  expect(graphBodies.at(-1)).toMatchObject({ level: "package", seeds: ["ticket:XYZ-1234"] });
+  // the ticket is not taken for an asset id, and its packages are looked up (they are reference packages)
+  expect(urls.some((u) => u.includes("/api/assets/"))).toBe(false);
+  await vi.waitFor(() => expect(urls.some((u) => u.includes("/packages?") && u.includes("ticket=XYZ-1234"))).toBe(true));
+  vi.unstubAllGlobals();
+});

@@ -21,13 +21,34 @@ function mk(pkg: string, ns: string, name: string, type: string, extra: Partial<
     name, asset_type: type, subtype: null, display_name: null, description: `${name} (${type})`,
     visibility: null, deprecated: false, version: "1.0", tags: [], checksum: `sha1:${name.length}ab9`,
     first_discovered_at: NOW, last_scanned_at: NOW, last_modified_at: null, extraction_status: "ok",
-    extraction_error: null, references_error: null, dependents_error: null, ...extra,
+    extraction_error: null, references_error: null, dependents_error: null, last_change_date: null, tickets: [], ...extra,
   };
 }
 
+/** Change lines in the node comment (the team's own convention: `date: user: ticket: description`). */
+function changed(lines: [string, string, string, string][]): Partial<AssetOut> {
+  return {
+    description: lines.map((l) => l.join(": ")).join("\n"),
+    last_change_date: lines.map((l) => l[0]).sort().at(-1) ?? null,
+    tickets: [...new Set(lines.map((l) => l[2]))],
+  };
+}
+
+/** Whole-name, case-insensitive ticket match like the backend; a blank ticket matches everything. */
+const hasTicket = (a: AssetOut, ticket?: string) => {
+  const t = (ticket ?? "").trim().toUpperCase();
+  return !t || a.tickets.includes(t);
+};
+
 export const MOCK_ASSETS: AssetOut[] = [
-  mk("OrderPkg", "orders.api", "createOrder", "flow", { tags: ["public", "rest"] }),
-  mk("OrderPkg", "orders.api", "cancelOrder", "flow"),
+  mk("OrderPkg", "orders.api", "createOrder", "flow", {
+    tags: ["public", "rest"],
+    ...changed([
+      ["2026-11-20", "jdoe", "XYZ-2000", "Write the order through the DB adapter"],
+      ["2026-12-07", "jdoe", "XYZ-1234", "Validate the order lines"],
+    ]),
+  }),
+  mk("OrderPkg", "orders.api", "cancelOrder", "flow", changed([["2026-12-05", "jdoe", "XYZ-1234", "Log cancellations"]])),
   mk("OrderPkg", "orders.api", "legacySubmit", "flow", { deprecated: true }),
   mk("OrderPkg", "orders.docs", "Order", "document"),
   mk("OrderPkg", "orders.docs", "OrderLine", "document"),
@@ -36,13 +57,14 @@ export const MOCK_ASSETS: AssetOut[] = [
     extraction_status: "partial", references_error: "pub.assets:getPackageAssets timed out", dependents_error: null,
   }),
   mk("OrderPkg", "", "rootService", "flow"),
-  mk("CommonPkg", "common.util", "logEvent", "flow"),
+  mk("CommonPkg", "common.util", "logEvent", "flow", changed([["2026-12-01", "NovakJ", "XYZ-1234", "Add the order id to the log"]])),
   mk("CommonPkg", "common.util", "formatDate", "java_service"),
   mk("CommonPkg", "common.docs", "Envelope", "document"),
   mk("DbAdapterPkg", "db.connections", "orderDb", "adapter_connection"),
   mk("DbAdapterPkg", "db.services", "insertOrder", "adapter_service", {
     extraction_status: "error", extraction_error: "Could not parse node.ndf: unexpected EOF",
     references_error: "HTTP 403 from getPackageAssets", dependents_error: "HTTP 403 from getPackageAssets",
+    ...changed([["2026-11-18", "NovakJ", "XYZ-2000", "New insert service"]]),
   }),
 ];
 
@@ -77,8 +99,8 @@ const DEPS: DependencyOut[] = [
   dep("DbAdapterPkg/db.services:insertOrder", "DbAdapterPkg/db.connections:orderDb", "server_reported"),
 ];
 
-function treeChildren(pkg: string, path: string): TreeNode[] {
-  const assets = MOCK_ASSETS.filter((a) => a.package_name === pkg);
+function treeChildren(pkg: string, path: string, ticket?: string): TreeNode[] {
+  const assets = MOCK_ASSETS.filter((a) => a.package_name === pkg && hasTicket(a, ticket));
   const prefix = path ? `${path}.` : "";
   const folders = new Map<string, number>();
   const leaves: TreeNode[] = [];
@@ -99,14 +121,17 @@ function treeChildren(pkg: string, path: string): TreeNode[] {
 
 export const mockInventoryApi: InventoryApi = {
   listInstances: async () => [instance],
-  listPackages: async () => ({ items: PACKAGES, total: PACKAGES.length, limit: 500, offset: 0 }),
-  packageTree: async (_i, pkg, path) => ({ nodes: treeChildren(pkg, path) }),
+  listPackages: async (_i, ticket) => {
+    const items = PACKAGES.filter((p) => !ticket?.trim() || MOCK_ASSETS.some((a) => a.package_name === p.name && hasTicket(a, ticket)));
+    return { items, total: items.length, limit: 500, offset: 0 };
+  },
+  packageTree: async (_i, pkg, path, ticket) => ({ nodes: treeChildren(pkg, path, ticket) }),
   asset: async (id) => {
     const a = MOCK_ASSETS.find((x) => x.id === id);
     if (!a) throw new Error(`asset ${id}: HTTP 404`);
     return { ...a, raw: {} };
   },
-  search: async ({ q, filters, limit = 50, offset = 0 }) => {
+  search: async ({ q, filters, ticket, limit = 50, offset = 0 }) => {
     const needle = q.trim().toLowerCase();
     const hits = MOCK_ASSETS.filter(
       (a) =>
@@ -114,7 +139,8 @@ export const mockInventoryApi: InventoryApi = {
         (!filters.package || a.package_name === filters.package) &&
         (!filters.type || a.asset_type === filters.type) &&
         (filters.deprecated === "any" || String(a.deprecated) === filters.deprecated) &&
-        (!filters.extraction_status || a.extraction_status === filters.extraction_status),
+        (!filters.extraction_status || a.extraction_status === filters.extraction_status) &&
+        hasTicket(a, ticket),
     );
     return { items: hits.slice(offset, offset + limit), total: hits.length, limit, offset };
   },

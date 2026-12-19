@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { vi } from "vitest";
 import { selectionStore } from "../../stores/selectionStore";
-import EntityDetails from "./index";
+import EntityDetails, { fmtDate } from "./index";
 
 const base = {
   id: "a1", instance_id: "i", package_name: "P", qualified_name: "ns:thing", namespace_path: "ns", name: "thing", asset_type: "flow",
@@ -115,4 +115,29 @@ test("package details show version, counts and coverage; adding the package puts
   expect(urls.filter((u) => u.includes("/assets")).every((u) => u.includes("package=AcmePkg"))).toBe(true);
   fireEvent.click(screen.getByTitle("ns:broken"));
   expect(selectionStore.getState().activeAssetId).toBe("bad1");
+});
+
+test("shows the last change date and the tickets; clicking a ticket sets the Ticket filter", async () => {
+  stub({ ...base, last_change_date: "2026-12-07", tickets: ["XYZ-1234", "XYZ-2000"] }, { items: [], truncated: false }, { items: [], truncated: false });
+  selectionStore.focusAsset("a1");
+  mount();
+  expect(await screen.findByText("Last change")).toBeInTheDocument();
+  expect(screen.getByText(new Date(2026, 11, 7).toLocaleDateString())).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Filter by ticket XYZ-2000" }));
+  expect(selectionStore.getState().ticketFilter).toBe("XYZ-2000");
+});
+
+test("no change info: the Last change and Tickets fields are hidden", async () => {
+  stub({ ...base, last_change_date: null, tickets: [] }, { items: [], truncated: false }, { items: [], truncated: false });
+  selectionStore.focusAsset("a1");
+  mount();
+  expect(await screen.findByText("Does things")).toBeInTheDocument();
+  expect(screen.queryByText("Last change")).toBeNull();
+  expect(screen.queryByText("Tickets")).toBeNull();
+});
+
+test("fmtDate shows an ISO date as a local calendar date", () => {
+  expect(fmtDate("2026-12-07")).toBe(new Date(2026, 11, 7).toLocaleDateString());
+  expect(fmtDate(null)).toBe("-");
+  expect(fmtDate("garbage")).toBe("garbage");
 });
