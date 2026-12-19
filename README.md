@@ -22,3 +22,4 @@ every token and that all text/UI colour pairs meet WCAG AA contrast.
 ## Status
 Local-folder scanning only: point an instance at a copy of the Integration Server `Packages` folder
 (see [docs/LOCAL_FOLDER.md](docs/LOCAL_FOLDER.md)). The app never connects to a server and never modifies the folder.
+Security notes and the threat model: [docs/SECURITY.md](docs/SECURITY.md).
