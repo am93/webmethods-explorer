@@ -31,6 +31,11 @@ export interface ScanProgress {
   activity?: string | null;
   in_progress?: string[];
   updated_at?: string | null;
+  /** Packages read in parallel by this scan. */
+  concurrency?: number;
+  /** Seconds per phase (listing_s, read_parse_s, read_parse_wall_s, persist_s, dependencies_s,
+   *  code_analysis_s, removal_s) plus files_opened / bytes_read; only present on scans that recorded it. */
+  timing?: Record<string, number>;
 }
 
 export interface ScanOut {

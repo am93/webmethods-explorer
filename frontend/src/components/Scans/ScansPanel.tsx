@@ -32,6 +32,30 @@ const fmtElapsed = (ms: number) => {
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
 };
 
+const fmtSec = (v: number) => (v < 10 ? `${v.toFixed(1)} s` : `${Math.round(v)} s`);
+
+/** One compact line: where the time of a scan went (helps to find the bottleneck of a slow disk). */
+export function timingText(p: NonNullable<ScanOut["progress"]>): string | null {
+  const t = p.timing;
+  if (!t) return null;
+  const parts: string[] = [];
+  if (t.listing_s !== undefined) parts.push(`listing ${fmtSec(t.listing_s)}`);
+  if (t.read_parse_s !== undefined) {
+    parts.push(`read ${fmtSec(t.read_parse_s)}${t.read_parse_wall_s !== undefined ? ` (${fmtSec(t.read_parse_wall_s)} elapsed)` : ""}`);
+  }
+  if (t.persist_s !== undefined) parts.push(`save ${fmtSec(t.persist_s)}`);
+  if (t.dependencies_s !== undefined) parts.push(`dependencies ${fmtSec(t.dependencies_s)}`);
+  if (t.code_analysis_s !== undefined) parts.push(`code search ${fmtSec(t.code_analysis_s)}`);
+  if (t.removal_s !== undefined) parts.push(`removal ${fmtSec(t.removal_s)}`);
+  if (!parts.length) return null;
+  let text = `Timing: ${parts.join(", ")}`;
+  if (t.files_opened !== undefined) {
+    text += ` · ${t.files_opened.toLocaleString("en-US")} files, ${((t.bytes_read ?? 0) / 1048576).toFixed(1)} MB read`;
+  }
+  if (p.concurrency) text += ` · ${p.concurrency} in parallel`;
+  return text;
+}
+
 function ScanDetail({ scan }: { scan: ScanOut }) {
   const cancel = useCancelScan();
   const active = isActive(scan);
@@ -94,6 +118,9 @@ function ScanDetail({ scan }: { scan: ScanOut }) {
           </div>
         ))}
       </dl>
+      {p && timingText(p) && (
+        <p className="mt-2 text-[11px] text-muted" data-testid="scan-timing">{timingText(p)}</p>
+      )}
       {!active && !scan.complete && (
         <p className="mt-2 text-[11px] text-amber-300">
           This scan did not complete ({scan.status}). A partial scan never removes assets: nothing was marked as removed.
