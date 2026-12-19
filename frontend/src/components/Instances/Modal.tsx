@@ -19,6 +19,7 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
     };
   }, []);
   return (
+    // The scrim's black/60 is intentionally theme-independent: it only dims whatever is behind the dialog.
     <div className="fixed inset-0 z-40 flex items-start justify-center overflow-auto bg-black/60 p-6" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={ref}
@@ -51,9 +52,9 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
 export const btn =
   "inline-flex items-center gap-1.5 rounded border border-line bg-surface px-2.5 py-1 text-xs hover:bg-line disabled:cursor-not-allowed disabled:opacity-50";
 export const btnPrimary =
-  "inline-flex items-center gap-1.5 rounded border border-accent/60 bg-accent/20 px-2.5 py-1 text-xs text-ink hover:bg-accent/30 disabled:cursor-not-allowed disabled:opacity-50";
+  "inline-flex items-center gap-1.5 rounded border border-accent/60 bg-accent/20 px-2.5 py-1 text-xs text-ink hover:bg-accent/25 disabled:cursor-not-allowed disabled:opacity-50";
 export const input =
-  "w-full rounded border border-line bg-surface px-2 py-1 text-sm focus:border-accent focus:outline-none disabled:opacity-50";
+  "w-full rounded border border-control bg-surface px-2 py-1 text-sm focus:border-accent focus:outline-none disabled:opacity-50";
 
 export function Field({ label, error, hint, children }: { label: string; error?: string; hint?: ReactNode; children: ReactNode }) {
   return (

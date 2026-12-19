@@ -70,7 +70,7 @@ export default function Toolbar(p: ToolbarProps) {
         Depth
         <input aria-label="Depth" type="number" min={1} max={10} value={p.depth}
           onChange={(e) => p.onDepth(Number(e.target.value) || 1)}
-          className="h-7 w-12 rounded border border-line bg-panel px-1 text-ink" />
+          className="h-7 w-12 rounded border border-control bg-panel px-1 text-ink" />
       </label>
       <button className={btn} onClick={p.onExpandAll} title={`Expand up to ${EXPAND_ALL_LIMIT} packages`}><Expand size={13} />Expand all</button>
       <button className={btn} aria-expanded={open} onClick={() => setOpen((o) => !o)}>

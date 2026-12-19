@@ -2,7 +2,7 @@ import type { ScanStatus } from "../../api/managementTypes";
 
 const STYLES: Record<ScanStatus, { cls: string; label: string }> = {
   queued: { cls: "border-line text-muted", label: "Queued" },
-  running: { cls: "border-accent/60 bg-accent/15 text-accent", label: "Running" },
+  running: { cls: "border-accent/60 bg-accent/10 text-accent", label: "Running" },
   succeeded: { cls: "border-emerald-500/40 bg-emerald-500/10 text-emerald-400", label: "Succeeded" },
   partial: { cls: "border-amber-500/40 bg-amber-500/10 text-amber-300", label: "Partial" },
   failed: { cls: "border-red-500/40 bg-red-500/10 text-red-400", label: "Failed" },

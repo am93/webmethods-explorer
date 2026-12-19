@@ -111,7 +111,7 @@ function Details({ asset }: { asset: AssetDetail }) {
       <header>
         <div className="flex items-center gap-2">
           <AssetTypeIcon type={asset.asset_type} size={16} />
-          <h2 className={`min-w-0 break-words text-base font-semibold ${asset.deprecated ? "line-through opacity-70" : ""}`}>{asset.display_name || asset.name}</h2>
+          <h2 className={`min-w-0 break-words text-base font-semibold ${asset.deprecated ? "line-through text-muted" : ""}`}>{asset.display_name || asset.name}</h2>
         </div>
         <div className="mt-1 break-all font-mono text-[11px] text-muted">{asset.qualified_name}</div>
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">

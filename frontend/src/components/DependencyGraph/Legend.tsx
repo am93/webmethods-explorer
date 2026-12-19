@@ -1,10 +1,12 @@
-import { EVIDENCE_META, packageColor, type EvidenceKind } from "./graphStyle";
+import { EVIDENCE_META, evidenceColor, packageColor, type EvidenceKind } from "./graphStyle";
+import { useTheme } from "../../theme/themeStore";
 
 const ORDER: EvidenceKind[] = ["server_reported", "static", "inferred", "unresolved", "error"];
 
 const MAX_PACKAGES = 14;
 
 export default function Legend({ packages = [] }: { packages?: string[] }) {
+  const { tokens } = useTheme();
   const names = [...new Set(packages)].sort((a, b) => a.localeCompare(b));
   return (
     <div aria-label="Graph legend" className="rounded-md border border-line bg-panel/95 p-2 text-[11px] shadow-lg">
@@ -15,7 +17,7 @@ export default function Legend({ packages = [] }: { packages?: string[] }) {
           return (
             <li key={k} className="flex items-center gap-2" title={m.description} data-evidence={k}>
               <svg width="30" height="6" aria-hidden>
-                <line x1="0" y1="3" x2="30" y2="3" stroke={m.color} strokeWidth="2" strokeDasharray={m.dash} />
+                <line x1="0" y1="3" x2="30" y2="3" stroke={evidenceColor(k, tokens)} strokeWidth="2" strokeDasharray={m.dash} />
               </svg>
               <span>{m.label}</span>
             </li>
@@ -28,7 +30,7 @@ export default function Legend({ packages = [] }: { packages?: string[] }) {
           <ul aria-label="Package colours" className="max-h-40 space-y-1 overflow-auto pr-1">
             {names.slice(0, MAX_PACKAGES).map((n) => (
               <li key={n} className="flex items-center gap-2" data-package={n}>
-                <span aria-hidden className="h-3 w-3 shrink-0 rounded-sm" style={{ background: packageColor(n).stripe }} />
+                <span aria-hidden className="h-3 w-3 shrink-0 rounded-sm" style={{ background: packageColor(n, tokens).stripe }} />
                 <span className="truncate" title={n}>{n}</span>
               </li>
             ))}
@@ -37,7 +39,7 @@ export default function Legend({ packages = [] }: { packages?: string[] }) {
         </>
       )}
       <div className="mt-2 flex items-center gap-2 border-t border-line pt-1 text-muted" data-structure="member">
-        <svg width="30" height="6" aria-hidden><line x1="0" y1="3" x2="30" y2="3" stroke="#8b95a5" strokeWidth="1.2" strokeDasharray="2 4" /></svg>
+        <svg width="30" height="6" aria-hidden><line x1="0" y1="3" x2="30" y2="3" stroke={tokens.edgeStructure} strokeWidth="1.2" strokeDasharray="2 4" /></svg>
         <span>Package contains entity</span>
       </div>
       <div className="mt-2 border-t border-line pt-1 text-muted">Direction: consumer to dependency</div>

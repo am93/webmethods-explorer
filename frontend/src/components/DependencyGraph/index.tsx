@@ -8,7 +8,8 @@ import { useGraph } from "../../hooks/useGraph";
 import { highlightSets, pkgName } from "../../stores/graphStore";
 import type { GraphNode } from "../../api/graphTypes";
 import { GraphActionsContext, nodeTypes, type Emphasis, type FlowNode } from "./GraphNodes";
-import { EVIDENCE_META, edgeStyle, evidenceOf } from "./graphStyle";
+import { EVIDENCE_META, edgeStyle, evidenceColor, evidenceOf } from "./graphStyle";
+import { useTheme } from "../../theme/themeStore";
 import Legend from "./Legend";
 import { defaultSize } from "./layout";
 import { fitWidth } from "./textFit";
@@ -26,6 +27,8 @@ interface Menu { node: GraphNode; x: number; y: number }
 
 function Inner({ selection, onSelectNode, instanceId, mock }: DependencyGraphProps) {
   const g = useGraph({ instanceId, selection, mock });
+  const theme = useTheme();
+  const tokens = theme.tokens;
   const rf = useReactFlow();
   const [flowNodes, setFlowNodes, applyChanges] = useNodesState<FlowNode>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -92,24 +95,24 @@ function Inner({ selection, onSelectNode, instanceId, mock }: DependencyGraphPro
       return {
         id: e.id, source: e.source, target: e.target, type: member ? "smoothstep" : "default",
         selectable: false, focusable: false,
-        markerEnd: member ? undefined : { type: MarkerType.ArrowClosed, color: "#8b95a5", width: 12, height: 12 },
-        style: { stroke: "#8b95a5", strokeWidth: member ? 1.1 : 1.6, strokeDasharray: member ? "2 4" : undefined,
+        markerEnd: member ? undefined : { type: MarkerType.ArrowClosed, color: tokens.edgeStructure, width: 12, height: 12 },
+        style: { stroke: tokens.edgeStructure, strokeWidth: member ? 1.1 : 1.6, strokeDasharray: member ? "2 4" : undefined,
                  opacity: selectedIds.length > 0 && !touched ? 0.2 : member ? 0.8 : 1 },
         data: { evidence: "structure" },
       };
     }
-    const color = EVIDENCE_META[evidenceOf(e)].color;
+    const color = evidenceColor(evidenceOf(e), tokens);
     return {
       id: e.id, source: e.source, target: e.target, type: "default",
       selected: e.id === selectedEdge,
       label: e.count > 1 ? `${e.count}` : undefined,
-      labelStyle: { fill: "#8b95a5", fontSize: 10 },
-      labelBgStyle: { fill: "#0f1217" },
+      labelStyle: { fill: tokens.muted, fontSize: 10 },
+      labelBgStyle: { fill: tokens.surface },
       markerEnd: { type: MarkerType.ArrowClosed, color, width: 14, height: 14 },
-      style: edgeStyle(e, { dim: selectedIds.length > 0 && !touched, hot: touched, selected: e.id === selectedEdge }),
+      style: edgeStyle(e, { dim: selectedIds.length > 0 && !touched, hot: touched, selected: e.id === selectedEdge, tokens }),
       data: { evidence: evidenceOf(e) },
     };
-  }), [g.edges, selectedIds, hl, selectedEdge]);
+  }), [g.edges, selectedIds, hl, selectedEdge, tokens]);
 
   const actions = useMemo(() => ({
     togglePackage: g.toggleRelated,
@@ -164,7 +167,7 @@ function Inner({ selection, onSelectNode, instanceId, mock }: DependencyGraphPro
         <div className="relative min-h-0 flex-1">
           <ReactFlow
             nodes={flowNodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange}
-            className="dark" minZoom={0.1} maxZoom={2} fitView proOptions={{ hideAttribution: true }}
+            className={theme.scheme} minZoom={0.1} maxZoom={2} fitView proOptions={{ hideAttribution: true }}
             multiSelectionKeyCode={["Meta", "Control", "Shift"]}
             onSelectionChange={({ nodes }) => setSelectedIds((prev) => {
               const next = nodes.map((n) => n.id);
@@ -179,9 +182,9 @@ function Inner({ selection, onSelectNode, instanceId, mock }: DependencyGraphPro
             onEdgeClick={(_, e) => setSelectedEdge(e.id)}
             onPaneClick={() => { setMenu(null); setSelectedEdge(null); }}
           >
-            <Background color="#232a34" gap={20} />
+            <Background color={tokens.dots} gap={20} />
             <Controls showInteractive={false} />
-            <MiniMap pannable zoomable className="!bg-panel" maskColor="rgba(15,18,23,0.7)" nodeColor="#2b3442" />
+            <MiniMap pannable zoomable className="!bg-panel" maskColor={tokens.minimapMask} nodeColor={tokens.minimapNode} />
           </ReactFlow>
           <div className="pointer-events-none absolute right-2 top-2 z-10 flex flex-col items-end gap-1 [&>*]:pointer-events-auto">
             <button className="rounded border border-line bg-panel px-2 py-0.5 text-[11px] text-muted hover:text-ink" onClick={() => setLegend((v) => !v)}>
