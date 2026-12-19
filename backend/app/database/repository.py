@@ -32,12 +32,40 @@ def instance_name_taken(s: Session, name: str, exclude_id: str | None = None) ->
 # ----------------------------------------------------------------- packages
 
 
+def normalize_ticket(raw: str | None) -> str:
+    """Canonical form of a ticket as typed by a user: stripped and upper-case, the way
+    ``asset_ticket.ticket`` is stored. '' means "no ticket filter"."""
+    return (raw or "").strip().upper()
+
+
+def ticket_asset_ids_query(instance_id: str | None, ticket: str | None):
+    """Subquery of ids of the assets that carry exactly this ticket (whole name, case-insensitive:
+    ``xyz-1`` matches ``XYZ-1`` but never ``XYZ-10``). Use as ``Asset.id.in_(...)``.
+
+    It does not look at ``removed_at``; combine it with the usual alive filter. ``instance_id=None``
+    spans all instances."""
+    q = select(AssetTicket.asset_id).where(AssetTicket.ticket == normalize_ticket(ticket))
+    if instance_id:
+        q = q.where(AssetTicket.instance_id == instance_id)
+    return q
+
+
 def _asset_alive(instance_id: str):
     return (Asset.instance_id == instance_id, Asset.removed_at.is_(None))
 
 
-def list_packages(s: Session, iid: str, limit: int, offset: int) -> tuple[list[dict], int]:
-    base = (Package.instance_id == iid, Package.removed_at.is_(None))
+def list_packages(
+    s: Session, iid: str, limit: int, offset: int, ticket: str | None = None
+) -> tuple[list[dict], int]:
+    base = [Package.instance_id == iid, Package.removed_at.is_(None)]
+    if normalize_ticket(ticket):
+        base.append(
+            Package.name.in_(
+                select(Asset.package_name).where(
+                    *_asset_alive(iid), Asset.id.in_(ticket_asset_ids_query(iid, ticket))
+                )
+            )
+        )
     total = s.scalar(select(func.count()).select_from(Package).where(*base)) or 0
     pkgs = list(
         s.scalars(
@@ -91,13 +119,17 @@ def package_exists(s: Session, iid: str, name: str) -> bool:
     )
 
 
-def package_tree(s: Session, iid: str, package: str, path: str) -> list[dict]:
-    """One lazy level. ``path`` is a dot-separated namespace prefix ('' = top)."""
+def package_tree(
+    s: Session, iid: str, package: str, path: str, ticket: str | None = None
+) -> list[dict]:
+    """One lazy level. ``path`` is a dot-separated namespace prefix ('' = top). With ``ticket``
+    only ticketed entities, and the folders leading to them, are listed and counted."""
     path = path.strip(".")
+    alive = [*_asset_alive(iid), Asset.package_name == package]
+    if normalize_ticket(ticket):
+        alive.append(Asset.id.in_(ticket_asset_ids_query(iid, ticket)))
     rows = s.execute(
-        select(Asset.namespace_path, func.count())
-        .where(*_asset_alive(iid), Asset.package_name == package)
-        .group_by(Asset.namespace_path)
+        select(Asset.namespace_path, func.count()).where(*alive).group_by(Asset.namespace_path)
     ).all()
     prefix = f"{path}." if path else ""
     folders: dict[str, set[str]] = {}  # segment -> distinct immediate children
@@ -135,7 +167,7 @@ def package_tree(s: Session, iid: str, package: str, path: str) -> list[dict]:
     if direct_assets:
         for a in s.execute(
             select(Asset.id, Asset.name, Asset.asset_type)
-            .where(*_asset_alive(iid), Asset.package_name == package, Asset.namespace_path == path)
+            .where(*alive, Asset.namespace_path == path)
             .order_by(func.lower(Asset.name), Asset.asset_type)
         ):
             nodes.append(
@@ -168,7 +200,10 @@ def get_asset(s: Session, asset_id: str) -> Asset | None:
     return s.scalar(select(Asset).where(Asset.id == asset_id, Asset.removed_at.is_(None)))
 
 
-def _apply_filters(q, *, package=None, type_=None, deprecated=None, extraction_status=None):
+def _apply_filters(q, *, package=None, type_=None, deprecated=None, extraction_status=None,
+                   ticket=None, instance_id=None):
+    if normalize_ticket(ticket):
+        q = q.where(Asset.id.in_(ticket_asset_ids_query(instance_id, ticket)))
     if package:
         q = q.where(Asset.package_name == package)
     if type_:
@@ -182,10 +217,12 @@ def _apply_filters(q, *, package=None, type_=None, deprecated=None, extraction_s
 
 
 def list_assets(
-    s: Session, iid: str, *, package, type_, limit, offset, with_errors: bool = False
+    s: Session, iid: str, *, package, type_, limit, offset, with_errors: bool = False,
+    ticket: str | None = None,
 ) -> tuple[list[Asset], int]:
     q = _apply_filters(
-        select(Asset).where(*_asset_alive(iid)), package=package, type_=type_
+        select(Asset).where(*_asset_alive(iid)), package=package, type_=type_,
+        ticket=ticket, instance_id=iid,
     )
     if with_errors:  # extraction problems or incomplete dependency information
         q = q.where(or_(Asset.extraction_status != "ok", Asset.references_error.is_not(None),
@@ -247,6 +284,7 @@ class SearchParams:
     type: str | None = None
     deprecated: bool | None = None
     extraction_status: str | None = None
+    ticket: str | None = None
     limit: int = 100
     offset: int = 0
 
@@ -284,6 +322,8 @@ def search_assets(s: Session, p: SearchParams) -> tuple[list[Asset], int]:
         type_=p.type,
         deprecated=p.deprecated,
         extraction_status=p.extraction_status,
+        ticket=p.ticket,
+        instance_id=p.instance_id,
     )
     try:
         total = s.scalar(select(func.count()).select_from(base.subquery())) or 0

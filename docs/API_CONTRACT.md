@@ -17,11 +17,12 @@ Credentials are never returned.
 - `POST /instances/{id}/test` -> `{ok:bool, steps:[{name,ok,detail}], error_category?:str}` (is the folder readable, how many packages)
 
 ## Packages / assets
-- `GET /instances/{iid}/packages` -> Page[PackageOut]; `PackageOut {id,name,version,enabled,description,asset_count,last_scanned_at,coverage:{assets_total,assets_with_dependency_errors,ratio}}`
-- `GET /instances/{iid}/packages/{name}/tree?path=` -> lazy one level: `{nodes:[{kind:"folder"|"asset"|"group", key, label, asset_type?, asset_id?, child_count?}]}`; folders = namespace path segments; top level of a package is grouped by nothing (namespace folders preserved).
+- `GET /instances/{iid}/packages?ticket=` -> Page[PackageOut]; `PackageOut {id,name,version,enabled,description,asset_count,last_scanned_at,coverage:{assets_total,assets_with_dependency_errors,ratio}}`
+- `GET /instances/{iid}/packages/{name}/tree?path=&ticket=` -> lazy one level: `{nodes:[{kind:"folder"|"asset"|"group", key, label, asset_type?, asset_id?, child_count?}]}`; folders = namespace path segments; top level of a package is grouped by nothing (namespace folders preserved).
+- `ticket` (optional, max 64 chars; on packages, package tree, assets list and search): keep only what carries this ticket number (from the `node_comment` change lines, the team's own convention, not an IS format). Matched whole and case-insensitively (`xyz-1234` finds `XYZ-1234`, not `XYZ-12340`); removed assets are ignored; an unknown ticket gives an empty page, not an error. Packages: only those with at least one such asset (`asset_count`/`coverage` stay package-wide). Tree: at every level only the folders that lead to such assets and the assets themselves; folder `child_count` counts only those. Search/assets: added to the other filters and to the text query.
 - `AssetOut {id,instance_id,package_name,qualified_name,namespace_path,name,asset_type,subtype,display_name,description,visibility,deprecated,version,tags,checksum,first_discovered_at,last_scanned_at,last_modified_at,extraction_status,extraction_error,references_error,dependents_error}`
-- `GET /assets/{id}` -> AssetOut + `raw` · `GET /instances/{iid}/assets?package=&type=&limit=&offset=` -> Page[AssetOut]
-- `GET /search?q=&instance_id=&package=&type=&deprecated=&extraction_status=&limit=&offset=` -> Page[AssetOut] (FTS5 + trigram fallback for substrings; ranks exact name first)
+- `GET /assets/{id}` -> AssetOut + `raw` · `GET /instances/{iid}/assets?package=&type=&ticket=&limit=&offset=` -> Page[AssetOut]
+- `GET /search?q=&instance_id=&package=&type=&deprecated=&extraction_status=&ticket=&limit=&offset=` -> Page[AssetOut] (FTS5 + trigram fallback for substrings; ranks exact name first)
 - `GET /instances/{iid}/asset-types` -> `[{asset_type,count}]`
 
 ## Dependencies / graph (`/api/dependencies`)

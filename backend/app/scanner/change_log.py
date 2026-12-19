@@ -12,7 +12,8 @@ from datetime import date
 _LINE = re.compile(
     r"(?<!\d)(\d{4})-(\d{2})-(\d{2})[ \t]*:"  # date, not preceded by a digit
     r"([^:\r\n]{1,64}):"  # username
-    r"[ \t]*([A-Za-z][A-Za-z0-9]{0,31}-\d{1,12})[ \t]*:"  # ticket
+    r"[ \t]*([A-Za-z][A-Za-z0-9]{0,31}-\d{1,12})[ \t]*:",  # ticket
+    re.ASCII,  # \d means 0-9 only, never other Unicode digits
 )
 
 

@@ -38,6 +38,8 @@ from app.services.scan_service import ScanManager, default_source_factory
         ("2026-01-05: : XYZ-5: x", None, []),
         ("2026-01-05: a: XYZ: x", None, []),
         ("2026-01-05: a: 12-5: x", None, []),
+        ("٢٠٢٦-٠١-٠٥: a: XYZ-5: x", None, []),  # Arabic-Indic digits in the date
+        ("2026-01-05: a: XYZ-٥: x", None, []),  # ... and in the ticket number
     ],
 )
 def test_parse_table(src, last, tickets):

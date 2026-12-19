@@ -21,6 +21,7 @@ def search(
     type: str | None = None,
     deprecated: bool | None = None,
     extraction_status: str | None = None,
+    ticket: Annotated[str | None, Query(max_length=64)] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ):
@@ -28,7 +29,7 @@ def search(
         s,
         repo.SearchParams(
             q=q, instance_id=instance_id, package=package, type=type, deprecated=deprecated,
-            extraction_status=extraction_status, limit=limit, offset=offset,
+            extraction_status=extraction_status, ticket=ticket, limit=limit, offset=offset,
         ),
     )  # fmt: skip
     return Page[AssetOut](

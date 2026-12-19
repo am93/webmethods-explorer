@@ -22,17 +22,22 @@ def list_packages(
     s: SessionDep,
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
+    ticket: Annotated[str | None, Query(max_length=64)] = None,
 ):
     _inst(s, iid)
-    items, total = repo.list_packages(s, iid, limit, offset)
+    items, total = repo.list_packages(s, iid, limit, offset, ticket)
     return Page[PackageOut](items=items, total=total, limit=limit, offset=offset)
 
 
 @router.get("/{name}/tree", response_model=TreeOut)
 def package_tree(
-    iid: str, name: str, s: SessionDep, path: Annotated[str, Query(max_length=1024)] = ""
+    iid: str,
+    name: str,
+    s: SessionDep,
+    path: Annotated[str, Query(max_length=1024)] = "",
+    ticket: Annotated[str | None, Query(max_length=64)] = None,
 ):
     _inst(s, iid)
     if not repo.package_exists(s, iid, name):
         raise HTTPException(404, "Package not found")
-    return TreeOut(nodes=repo.package_tree(s, iid, name, path))
+    return TreeOut(nodes=repo.package_tree(s, iid, name, path, ticket))

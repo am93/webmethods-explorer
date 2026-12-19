@@ -42,12 +42,13 @@ def list_assets(
     package: str | None = None,
     type: str | None = None,
     with_errors: bool = False,
+    ticket: Annotated[str | None, Query(max_length=64)] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ):
     _inst(s, iid)
     items, total = repo.list_assets(s, iid, package=package, type_=type, limit=limit, offset=offset,
-                                    with_errors=with_errors)
+                                    with_errors=with_errors, ticket=ticket)
     return Page[AssetOut](
         items=with_tickets(s, items), total=total, limit=limit, offset=offset
     )
