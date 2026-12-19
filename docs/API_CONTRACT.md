@@ -83,6 +83,36 @@ One pool of reference tickets (the tickets currently in a release) per instance,
 - Entries are trimmed, upper-cased and de-duplicated; each must match `[A-Za-z][A-Za-z0-9]*-[0-9]{1,12}` (ASCII). Otherwise `422` with a message naming the first invalid entry; more than 200 distinct tickets -> `422`. Nothing is changed on error.
 - Changes are state-changing requests and need the `X-Requested-With` header (see below). The pool is deleted with its instance.
 
+## Release check (`GET /api/instances/{iid}/release-check?ticket=<NEW>`)
+Read-only. Does the new ticket touch the packages/entities of the stored pool? Ticket validated like the pool
+entries (blank/missing/invalid/longer than 200 chars -> `422`); unknown instance -> `404`.
+`ReleaseCheckOut {ticket, pool:[str], summary, findings:[Finding], graph:{nodes:[GNode], edges:[GEdge]}, warnings:[str], truncated}`
+- `pool` = the pool tickets the new ticket was compared against (the stored pool without the new ticket).
+- Pool entity = non-removed asset carrying a pool ticket; pool package = package with at least one pool entity.
+  Dependencies are rows of `dependency` with `target_asset_id` set (consumer `source` uses `target`); rows whose other
+  end is removed are ignored; removed assets are excluded everywhere.
+- `Finding {kind, severity, package, entity:{id,qualified_name,type,package,tickets}, other:{id,qualified_name,package,tickets}|null, pool_tickets:[str], relationship_type|null, direction:"uses"|"used_by"|null}`.
+  `package`/`entity` = the new ticket's side; `tickets` = all tickets of that asset; sorted by severity, package,
+  entity name, other name. Kinds (severity):
+  - `shared_entity` (1): the entity carries the new ticket and a pool ticket; `other=null`; `pool_tickets` = its pool tickets.
+  - `depends_on_pool_entity` / `used_by_pool_entity` (2): the new entity uses / is used by a pool entity; `pool_tickets` = the other's.
+  - `depends_on_pool_package` / `used_by_pool_package` (3): same with a non-pool entity in a pool package; `pool_tickets` = that package's.
+  - `shared_package` (4): a new entity (not a pool entity) in a pool package with no dependency finding; `other=null`.
+  - One finding per entity pair, strongest kind wins (tie: `depends_on_*` before `used_by_*`); `relationship_type`
+    is the alphabetically first one among that pair's rows of the winning kind. A dependency between two new-ticket entities counts only if one of them is a
+    pool entity (`depends_on_pool_entity` if the target is, else `used_by_pool_entity`).
+- `summary {shared_entity, depends_on_pool_entity, used_by_pool_entity, depends_on_pool_package, used_by_pool_package, shared_package, total, conflicting_pool_packages, new_ticket_entities, new_ticket_packages}`
+  counts all findings (also when the list is truncated); `conflicting_pool_packages` = pool nodes in state `match`.
+- `GNode {id:"pkg:<name>", package, role:"pool"|"new", state:"match"|"dimmed"|"new", pool_tickets, new_entity_count, finding_count}`:
+  every pool package (`match` if a finding has an entity in it, else `dimmed`); a non-pool package of the new ticket
+  only when it is on a dependency finding (`role/state "new"`). `finding_count` counts findings with either side in it.
+- `GEdge {source, target, kind, count}` per package pair and kind: `depends_on_*` new -> pool package, `used_by_*` pool
+  -> new package. No edges for `shared_*` and none inside one package (same-package dependencies are only listed).
+- `findings` capped at 5000 (highest severity first) -> `truncated: true`. Dependency rows are read in chunks of 500 ids.
+- `warnings` (exact texts): `"new ticket is part of the pool"`, `"the pool is empty"`, `"no assets carry <T>"`,
+  `"<n> unresolved references of the new ticket were not checked"` (unresolved rows whose source has the new ticket).
+  These cases still answer `200` with empty findings where applicable.
+
 ## Request guard (security)
 
 Every request must have a loopback `Host` (`127.0.0.1`, `localhost`, `[::1]`); a foreign/`null` `Origin` gets `403`.

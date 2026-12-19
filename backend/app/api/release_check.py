@@ -2,14 +2,15 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from app.api.deps import SessionDep
+from app.api.release_check_schemas import ReleaseCheckOut
 from app.database import repository as repo
 from app.services import release_check as svc
 
-router = APIRouter(prefix="/api/instances/{iid}/ticket-pool", tags=["release-check"])
+router = APIRouter(prefix="/api/instances/{iid}", tags=["release-check"])
 
 
 class PoolTicketOut(BaseModel):
@@ -39,13 +40,13 @@ def _out(s: SessionDep, iid: str) -> PoolOut:
     return PoolOut(tickets=[PoolTicketOut(**i) for i in items], total=len(items))
 
 
-@router.get("", response_model=PoolOut)
+@router.get("/ticket-pool", response_model=PoolOut)
 def get_pool(iid: str, s: SessionDep):
     _inst(s, iid)
     return _out(s, iid)
 
 
-@router.put("", response_model=PoolOut)
+@router.put("/ticket-pool", response_model=PoolOut)
 def replace_pool(iid: str, body: PoolIn, s: SessionDep):
     _inst(s, iid)
     try:
@@ -55,7 +56,7 @@ def replace_pool(iid: str, body: PoolIn, s: SessionDep):
     return _out(s, iid)
 
 
-@router.post("", response_model=PoolOut)
+@router.post("/ticket-pool", response_model=PoolOut)
 def add_to_pool(iid: str, body: PoolIn, s: SessionDep):
     _inst(s, iid)
     try:
@@ -65,8 +66,18 @@ def add_to_pool(iid: str, body: PoolIn, s: SessionDep):
     return _out(s, iid)
 
 
-@router.delete("/{ticket}", status_code=204)
+@router.delete("/ticket-pool/{ticket}", status_code=204)
 def remove_from_pool(iid: str, ticket: str, s: SessionDep):
     _inst(s, iid)
     svc.remove_from_pool(s, iid, ticket[:64])
     return Response(status_code=204)
+
+
+@router.get("/release-check", response_model=ReleaseCheckOut)
+def release_check(iid: str, s: SessionDep, ticket: Annotated[str, Query(max_length=200)]):
+    """Does the new ticket touch the packages/entities of the pool? Read-only."""
+    t = svc.normalize_valid(ticket)
+    if t is None:
+        raise HTTPException(422, "Invalid ticket: expected letters, a dash and digits, e.g. XYZ-1234")
+    _inst(s, iid)
+    return svc.release_check(s, iid, t)
