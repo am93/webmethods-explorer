@@ -38,10 +38,31 @@ function useOpenInExplorer() {
   };
 }
 
-function Summary({ r }: { r: ReleaseCheckOut }) {
+/**
+ * Why a check without findings is still not a clean "no relation" (null = it is): nothing was compared, or the
+ * warnings / pool tickets without assets mean part of the release could not be compared.
+ */
+function incompleteText(r: ReleaseCheckOut, emptyPoolTickets: number): string | null {
+  if (r.summary.new_ticket_entities === 0) return `Nothing to compare: no entity carries ${r.ticket}`;
+  if (r.pool.length === 0) return "Nothing to compare: the pool is empty";
+  if (r.warnings.length > 0) return "No findings, but the check is incomplete (see warnings)";
+  if (emptyPoolTickets > 0) {
+    return `No findings, but ${emptyPoolTickets} pool ${emptyPoolTickets === 1 ? "ticket has" : "tickets have"} `
+      + "no assets in this instance and could not be compared";
+  }
+  return null;
+}
+
+function Summary({ r, emptyPoolTickets }: { r: ReleaseCheckOut; emptyPoolTickets: number }) {
+  // Green ("safe") only for a complete check: zero findings AND nothing that limited the comparison.
+  const incomplete = r.summary.total === 0 ? incompleteText(r, emptyPoolTickets) : null;
   return (
     <div className="flex flex-col gap-1.5 border-b border-line px-3 py-2 text-xs">
-      {r.summary.total === 0 ? (
+      {r.summary.total === 0 && incomplete ? (
+        <p role="status" className="flex items-center gap-1.5 font-medium text-amber-300">
+          <AlertTriangle size={14} aria-hidden /> {incomplete}
+        </p>
+      ) : r.summary.total === 0 ? (
         <p role="status" className="flex items-center gap-1.5 font-medium text-emerald-400">
           <CheckCircle2 size={14} aria-hidden /> No relation to the release pool
         </p>
@@ -54,6 +75,7 @@ function Summary({ r }: { r: ReleaseCheckOut }) {
         {r.ticket} has {r.summary.new_ticket_entities} entities in {r.summary.new_ticket_packages} packages; compared with{" "}
         {r.pool.length} pool tickets.
       </p>
+      <p className="text-[11px] text-muted">Based on change lines in node_comment and direct, resolved dependencies only.</p>
       {r.warnings.length > 0 && (
         <ul aria-label="Warnings" className="flex flex-col gap-0.5 rounded border border-amber-500/40 bg-amber-500/10 p-1.5 text-[11px] text-amber-300">
           {r.warnings.map((w) => (
@@ -99,6 +121,9 @@ export default function ReleaseCheckView() {
   const current = poolTickets.map((p) => p.ticket).filter((t) => t !== result?.ticket);
   const samePool = !!result && result.pool.length === current.length && result.pool.every((t) => current.includes(t));
   const packageCount = result && samePool ? poolPackageCount(result) : null;
+  // Pool tickets of the result without any asset here: they were not really compared.
+  const emptyPoolTickets = result
+    ? poolTickets.filter((p) => p.asset_count === 0 && result.pool.includes(p.ticket)).length : 0;
   // An old result stays on screen while it is re-checked: it is dimmed and marked, never shown as current.
   const refetching = check.isFetching && !check.isLoading;
   const stale = !!result && (refetching || (pool.isSuccess && !samePool));
@@ -167,7 +192,7 @@ export default function ReleaseCheckView() {
           {stale ? (refetching ? "Re-checking against the updated pool…" : "The pool changed since this check; choose Check to update it.") : ""}
         </p>
         <div aria-busy={refetching || undefined} data-stale={stale || undefined} className={`flex min-h-0 flex-1 flex-col ${stale ? "opacity-50" : ""}`}>
-        <Summary r={result} />
+        <Summary r={result} emptyPoolTickets={emptyPoolTickets} />
         {result.findings.length > 0 && (
           <>
             <div role="tablist" aria-label="Result view" onKeyDown={onTabKeyDown} className="flex items-center gap-1 border-b border-line px-2 py-1 text-xs">

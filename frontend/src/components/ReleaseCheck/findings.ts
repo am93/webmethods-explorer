@@ -56,7 +56,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 /** Distinct pool packages of the result (the graph lists every pool package). */
 export const poolPackageCount = (r: ReleaseCheckOut) => r.graph.nodes.filter((n) => n.role === "pool").length;
 
-/** e.g. "3 conflicts: 1 shared entity, 2 dependencies; 2 of 7 pool packages affected". */
+/** e.g. "3 findings: 1 shared entity, 2 dependencies; 2 of 7 pool packages affected". */
 export function summaryText(r: ReleaseCheckOut): string {
   const s = r.summary;
   const deps = s.depends_on_pool_entity + s.used_by_pool_entity + s.depends_on_pool_package + s.used_by_pool_package;
@@ -65,6 +65,6 @@ export function summaryText(r: ReleaseCheckOut): string {
     deps ? plural(deps, "dependency", "dependencies") : "",
     s.shared_package ? plural(s.shared_package, "same-package entity", "same-package entities") : "",
   ].filter(Boolean);
-  return `${plural(s.total, "conflict", "conflicts")}: ${parts.join(", ")}; `
+  return `${plural(s.total, "finding", "findings")}: ${parts.join(", ")}; `
     + `${s.conflicting_pool_packages} of ${poolPackageCount(r)} pool packages affected`;
 }

@@ -82,7 +82,7 @@ test("?mockRelease=1 works without a backend: pool, check, list", async () => {
   expect(await screen.findByRole("button", { name: "Remove XYZ-2000" })).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("New ticket"), { target: { value: "xyz-1234" } });
   fireEvent.click(screen.getByRole("button", { name: "Check" }));
-  expect(await screen.findByText(/conflicts:/)).toBeInTheDocument();
+  expect(await screen.findByText(/findings:/)).toBeInTheDocument();
   expect(screen.getByRole("list", { name: "Same entity changed in both" })).toBeInTheDocument();
   expect(urls.some((u) => u.includes("ticket-pool") || u.includes("release-check"))).toBe(false);
   resetMockRelease();

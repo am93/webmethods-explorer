@@ -206,6 +206,19 @@ export async function layoutReleaseGraph(
   return out;
 }
 
+/**
+ * Fallback when the ELK layout fails: every package in the grid (same order as the grid of `layoutReleaseGraph`), no
+ * routes (the edges are then drawn straight).
+ */
+export function simpleReleaseLayout(nodes: ReleaseGNode[], sizes: Record<string, Size>): ReleaseLayout {
+  const sorted = [...nodes].sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state] || a.package.localeCompare(b.package));
+  return {
+    pos: gridLayout(sorted.map((n) => ({ id: n.id, size: sizes[n.id] ?? { width: MIN_W, height: NODE_H } })), { x: 0, y: 0 }),
+    routes: {},
+    order: sorted.map((n) => n.id),
+  };
+}
+
 /** SVG path through the points with rounded corners (radius up to 8, less on short segments). */
 export function roundedPath(pts: Point[], radius = 8): string {
   if (pts.length < 2) return "";

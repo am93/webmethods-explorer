@@ -63,6 +63,15 @@ def test_invalid_ticket_is_422_naming_the_first_invalid_entry(client, bad):
     assert [t["ticket"] for t in client.get(_url(iid)).json()["tickets"]] == ["OK-1"]  # nothing was changed
 
 
+def test_too_long_entry_is_422_and_changes_nothing(client):
+    iid = _instance(client)
+    client.put(_url(iid), json={"tickets": ["OK-1"]})
+    for method in (client.put, client.post):
+        assert method(_url(iid), json={"tickets": ["A" * 201]}).status_code == 422
+    assert client.put(_url(iid), json={"tickets": ["OK-1", "A" * 200]}).status_code == 422  # invalid ticket, not too long
+    assert [t["ticket"] for t in client.get(_url(iid)).json()["tickets"]] == ["OK-1"]
+
+
 def test_cap_of_200(client):
     iid = _instance(client)
     many = [f"T-{i}" for i in range(200)]

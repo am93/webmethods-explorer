@@ -14,7 +14,7 @@ import { normalizeTicket } from "./tickets";
  * (NotifyPkg) with edges both ways (to and from BillingPkg), and a package with more than three pool tickets (OrderPkg).
  */
 const TICKETS: Record<string, { assets: number; packages: string[] }> = {
-  "XYZ-1234": { assets: 4, packages: ["OrderPkg", "CommonPkg", "NotifyPkg"] },
+  "XYZ-1234": { assets: 5, packages: ["OrderPkg", "CommonPkg", "NotifyPkg"] },
   "XYZ-2000": { assets: 2, packages: ["OrderPkg", "DbAdapterPkg"] },
   "XYZ-2100": { assets: 4, packages: ["CommonPkg", "OrderPkg", "ReportingPkg", "CustomerPkg"] },
   "XYZ-2200": { assets: 4, packages: ["BillingPkg", "InventoryPkg", "ShippingPkg"] },
@@ -39,11 +39,12 @@ const SEVERITY: Record<FindingKind, number> = {
 const createOrder = ent("OrderPkg", "orders.api:createOrder", "flow", ["XYZ-2000", "XYZ-1234"]);
 const cancelOrder = ent("OrderPkg", "orders.api:cancelOrder", "flow", ["XYZ-1234"]);
 const logEvent = ent("CommonPkg", "common.util:logEvent", "flow", ["XYZ-1234"]);
+const formatDate = ent("CommonPkg", "common.util:formatDate", "java_service", ["XYZ-1234"]);
 const sendMail = ent("NotifyPkg", "notify.mail:sendMail", "flow", ["XYZ-1234"]);
 
 /** Findings of the new ticket XYZ-1234 against every known pool ticket (filtered by the current pool on check). */
 const FINDINGS_1234: Finding[] = [
-  { kind: "shared_entity", package: "OrderPkg", entity: createOrder, other: other("OrderPkg", "orders.api:createOrder", createOrder.tickets),
+  { kind: "shared_entity", package: "OrderPkg", entity: createOrder, other: null,
     pool_tickets: ["XYZ-2000"], relationship_type: null, direction: null },
   { kind: "depends_on_pool_entity", package: "OrderPkg", entity: createOrder, other: other("DbAdapterPkg", "db.services:insertOrder", ["XYZ-2000"]),
     pool_tickets: ["XYZ-2000"], relationship_type: "references", direction: "uses" },
@@ -53,7 +54,7 @@ const FINDINGS_1234: Finding[] = [
     pool_tickets: ["XYZ-2000"], relationship_type: "invokes", direction: "used_by" },
   { kind: "depends_on_pool_package", package: "CommonPkg", entity: logEvent, other: other("BillingPkg", "billing.api:postInvoice", []),
     pool_tickets: ["XYZ-2200"], relationship_type: "references", direction: "uses" },
-  { kind: "shared_package", package: "CommonPkg", entity: logEvent, other: null, pool_tickets: ["XYZ-2100"], relationship_type: null, direction: null },
+  { kind: "shared_package", package: "CommonPkg", entity: formatDate, other: null, pool_tickets: ["XYZ-2100"], relationship_type: null, direction: null },
   { kind: "depends_on_pool_entity", package: "NotifyPkg", entity: sendMail, other: other("DbAdapterPkg", "db.services:insertOrder", ["XYZ-2000"]),
     pool_tickets: ["XYZ-2000"], relationship_type: "references", direction: "uses" },
   { kind: "depends_on_pool_package", package: "NotifyPkg", entity: sendMail, other: other("BillingPkg", "billing.api:postInvoice", []),
@@ -85,10 +86,10 @@ function check(ticket: string): ReleaseCheckOut {
   if (!t) throw new ApiError(422, "Invalid ticket: expected letters, a dash and digits, e.g. XYZ-1234");
   const warnings: string[] = [];
   const against = pool.filter((p) => p !== t);
-  if (against.length !== pool.length) warnings.push(`${t} is part of the pool; it is compared with the rest of the pool.`);
-  if (!TICKETS[t]) warnings.push(`No assets carry ${t}.`);
+  if (against.length !== pool.length) warnings.push("new ticket is part of the pool");
+  if (!TICKETS[t]) warnings.push(`no assets carry ${t}`);
   const findings = t === "XYZ-1234" ? FINDINGS_1234.filter((f) => f.pool_tickets.some((p) => against.includes(p))) : [];
-  if (findings.length) warnings.push("2 unresolved references of the new ticket were not checked.");
+  if (findings.length) warnings.push("2 unresolved references of the new ticket were not checked");
   const counts = Object.fromEntries(KINDS.map((k) => [k, findings.filter((f) => f.kind === k).length])) as Record<FindingKind, number>;
   const poolPkgs = new Map<string, string[]>();
   for (const p of against) for (const pkg of TICKETS[p]?.packages ?? []) poolPkgs.set(pkg, [...(poolPkgs.get(pkg) ?? []), p]);

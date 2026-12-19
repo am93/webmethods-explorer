@@ -5,7 +5,9 @@ import {
 import "@xyflow/react/dist/style.css";
 import type { ReleaseCheckOut } from "../../api/releaseTypes";
 import { useTheme } from "../../theme/themeStore";
-import { aggregateEdges, edgeLook, edgeTitle, layoutReleaseGraph, NODE_H, nodeWidth, type ReleaseLayout, type Size } from "./graphLayout";
+import {
+  aggregateEdges, edgeLook, edgeTitle, layoutReleaseGraph, NODE_H, nodeWidth, simpleReleaseLayout, type ReleaseLayout, type Size,
+} from "./graphLayout";
 import { releaseEdgeTypes, type ReleaseFlowEdge } from "./ReleaseGraphEdge";
 import { ReleaseGraphActions, releaseNodeTypes, type ReleaseFlowNode } from "./ReleaseGraphNode";
 import ReleaseLegend from "./ReleaseLegend";
@@ -37,13 +39,18 @@ function Inner({ result, selectedPackage, onSelectPackage }: ReleaseGraphProps) 
     [graph],
   );
   // Positions belong to one graph; a newer result keeps showing nothing stale (its own layout replaces them).
-  const [layout, setLayout] = useState<{ graph: ReleaseCheckOut["graph"]; lay: ReleaseLayout } | null>(null);
+  const [layout, setLayout] = useState<{ graph: ReleaseCheckOut["graph"]; lay: ReleaseLayout; failed: boolean } | null>(null);
   useEffect(() => {
     let alive = true;
-    void layoutReleaseGraph(graph.nodes, specs, sizes).then((lay) => { if (alive) setLayout({ graph, lay }); });
+    layoutReleaseGraph(graph.nodes, specs, sizes).then(
+      (lay) => { if (alive) setLayout({ graph, lay, failed: false }); },
+      // Never a blank canvas: a failed ELK layout falls back to a plain grid (edges then drawn straight).
+      () => { if (alive) setLayout({ graph, lay: simpleReleaseLayout(graph.nodes, sizes), failed: true }); },
+    );
     return () => { alive = false; };
   }, [graph, specs, sizes]);
   const lay = layout?.graph === graph ? layout.lay : null;
+  const layoutFailed = layout?.graph === graph && layout.failed;
 
   const toggle = useCallback((pkg: string) => onSelectPackage(pkg === selectedPackage ? null : pkg), [onSelectPackage, selectedPackage]);
 
@@ -120,6 +127,11 @@ function Inner({ result, selectedPackage, onSelectPackage }: ReleaseGraphProps) 
   return (
     <ReleaseGraphActions.Provider value={toggle}>
       <div className="flex h-full min-h-0 flex-col" data-testid="release-graph">
+        {layoutFailed && (
+          <p role="status" className="border-b border-line px-3 py-1 text-[11px] text-amber-300">
+            Graph layout failed - showing a simple layout
+          </p>
+        )}
         <div ref={box} className="relative min-h-0 flex-1">
           <ReactFlow
             // Own id: React Flow derives its description element ids from it; the explorer graph uses the default.

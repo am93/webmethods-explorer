@@ -133,7 +133,7 @@ test("Check (Enter) shows the summary, warnings, truncation notice and the group
   await screen.findByText("XYZ-1");
   submit("new-1");
   expect(newTicket()).toHaveValue("NEW-1");
-  expect(await screen.findByText(/2 conflicts: 1 shared entity, 1 dependency; 2 of 4 pool packages affected/)).toBeInTheDocument();
+  expect(await screen.findByText(/2 findings: 1 shared entity, 1 dependency; 2 of 4 pool packages affected/)).toBeInTheDocument();
   expect(calls.filter((c) => c.url.includes("release-check")).map((c) => c.url)).toEqual(["/api/instances/i1/release-check?ticket=NEW-1"]);
   expect(within(screen.getByRole("list", { name: "Warnings" })).getByText(/unresolved references/)).toBeInTheDocument();
   expect(screen.getByText(/result was truncated/)).toBeInTheDocument();
@@ -154,6 +154,30 @@ test("no findings: a green 'No relation to the release pool' and no list", async
   expect(screen.queryByRole("tab", { name: "List" })).toBeNull();
 });
 
+test.each([
+  ["no assets carry NEW-1", { warnings: ["no assets carry NEW-1"], summary: { ...result([]).summary, new_ticket_entities: 0, new_ticket_packages: 0 } }, "Nothing to compare: no entity carries NEW-1"],
+  ["new ticket is part of the pool", { warnings: ["new ticket is part of the pool"] }, "No findings, but the check is incomplete (see warnings)"],
+  ["unresolved references", { warnings: ["3 unresolved references of the new ticket were not checked"] }, "No findings, but the check is incomplete (see warnings)"],
+  ["the pool is empty", { warnings: ["the pool is empty"], pool: [] }, "Nothing to compare: the pool is empty"],
+] as [string, Partial<ReleaseCheckOut>, string][])("no findings but a warning (%s): no green, a neutral line instead", async (_, extra, text) => {
+  backend([["XYZ-1", 1, 1]], () => [200, result([], extra)]);
+  renderView();
+  await screen.findByText("XYZ-1");
+  submit("NEW-1");
+  expect(await screen.findByText(text)).toBeInTheDocument();
+  expect(screen.queryByText("No relation to the release pool")).toBeNull();
+  expect(screen.getByText(/Based on change lines in node_comment and direct, resolved dependencies only/)).toBeInTheDocument();
+});
+
+test("no findings but a pool ticket without assets: no green, a neutral line instead", async () => {
+  backend([["XYZ-1", 0, 0], ["XYZ-2", 1, 1]], () => [200, result([])]);
+  renderView();
+  await screen.findByText("XYZ-1");
+  submit("NEW-1");
+  expect(await screen.findByText(/No findings, but 1 pool ticket has no assets in this instance/)).toBeInTheDocument();
+  expect(screen.queryByText("No relation to the release pool")).toBeNull();
+});
+
 test("an API error shows its detail", async () => {
   backend([["XYZ-1", 1, 1]], () => [422, { detail: "Invalid ticket: expected letters" }]);
   renderView();
@@ -168,14 +192,14 @@ test("changing the instance resets the result; Open in explorer switches view an
   renderView();
   await screen.findByText("XYZ-1");
   submit("NEW-1");
-  await screen.findByText(/1 conflict/);
+  await screen.findByText(/1 finding:/);
   act(() => viewStore.set("release"));
   fireEvent.click(screen.getByRole("button", { name: "Open a:b in explorer" }));
   expect(viewStore.get()).toBe("explorer");
   expect(selectionStore.getState().activeAssetId).toBe("Alpha/a:b");
   act(() => selectionStore.setInstance("i2"));
   await screen.findByText("XYZ-1");
-  expect(screen.queryByText(/1 conflict/)).toBeNull();
+  expect(screen.queryByText(/1 finding:/)).toBeNull();
   expect(screen.getByText(/Enter a new ticket/)).toBeInTheDocument();
 });
 
@@ -192,15 +216,15 @@ test("after a pool edit the old result is dimmed and marked until the re-check a
   renderView();
   await screen.findByRole("button", { name: "Remove XYZ-1" });
   submit("NEW-1");
-  await screen.findByText(/1 conflict/);
+  await screen.findByText(/1 finding:/);
   expect(screen.queryByText(/Re-checking/)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Remove XYZ-1" }));
   expect(await screen.findByText("Re-checking against the updated pool…")).toBeInTheDocument();
-  expect(screen.getByText(/1 conflict/).closest("[data-stale]")).toHaveClass("opacity-50");
+  expect(screen.getByText(/1 finding:/).closest("[data-stale]")).toHaveClass("opacity-50");
   expect(calls.filter((c) => c.url.includes("release-check"))).toHaveLength(2);
   act(() => release!());
   await vi.waitFor(() => expect(screen.queryByText(/Re-checking/)).toBeNull());
-  expect(screen.getByText(/1 conflict/).closest("[data-stale]")).toBeNull();
+  expect(screen.getByText(/1 finding:/).closest("[data-stale]")).toBeNull();
 });
 
 test("a new ticket that is itself in the pool still gets the pool's package count", async () => {
@@ -208,7 +232,7 @@ test("a new ticket that is itself in the pool still gets the pool's package coun
   renderView();
   await screen.findByRole("button", { name: "Remove XYZ-1" });
   submit("NEW-1");
-  await screen.findByText(/1 conflict/);
+  await screen.findByText(/1 finding:/);
   expect(screen.getByText("2 tickets, 3 packages")).toBeInTheDocument();
   expect(screen.queryByText(/Re-checking|pool changed/)).toBeNull();
   // both sub-tabs point at existing panels
@@ -265,7 +289,7 @@ test("Graph tab: shows the graph; selecting a node filters the list, a list pack
   renderView();
   await screen.findByText("XYZ-1");
   submit("NEW-1");
-  await screen.findByText(/2 conflicts/);
+  await screen.findByText(/2 findings:/);
   expect(screen.queryByTestId("release-graph")).toBeNull(); // mounted on the first visit only
   fireEvent.click(screen.getByRole("tab", { name: "Graph" }));
   expect(screen.getByRole("tab", { name: "Graph" })).toHaveAttribute("aria-selected", "true");
@@ -297,7 +321,7 @@ test("List/Graph sub-tabs: arrow keys, Home and End move focus and activate (rov
   renderView();
   await screen.findByText("XYZ-1");
   submit("NEW-1");
-  await screen.findByText(/2 conflicts/);
+  await screen.findByText(/2 findings:/);
   const list = screen.getByRole("tab", { name: "List" });
   const graph = screen.getByRole("tab", { name: "Graph" });
   expect(list).toHaveAttribute("tabindex", "0");

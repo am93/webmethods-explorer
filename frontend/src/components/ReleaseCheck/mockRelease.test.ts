@@ -23,3 +23,16 @@ test("?mockRelease=1: XYZ-1234 against the initial pool shows every graph state 
   const dimmed = new Set(r.graph.nodes.filter((n) => n.state === "dimmed").map((n) => n.id));
   expect(r.graph.edges.some((e) => dimmed.has(e.source) || dimmed.has(e.target))).toBe(false);
 });
+
+test("?mockRelease=1 follows the backend contract: one finding per entity, shared_* findings have no other end", async () => {
+  resetMockRelease();
+  const r = await mockReleaseApi.check("x", "XYZ-1234");
+  for (const f of r.findings.filter((x) => x.kind === "shared_entity")) expect(f.other).toBeNull();
+  const withDep = new Set(r.findings.filter((f) => !f.kind.startsWith("shared")).map((f) => f.entity.id));
+  for (const f of r.findings.filter((x) => x.kind === "shared_package")) {
+    expect(f.other).toBeNull();
+    expect(withDep.has(f.entity.id)).toBe(false);
+  }
+  expect(r.summary.total).toBe(r.findings.length);
+  expect(r.summary.shared_package).toBe(1);
+});

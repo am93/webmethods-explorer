@@ -17,8 +17,12 @@ database).
    no assets were found. *Clear pool* empties it. The pool is stored per instance (it survives restarts), at most 200
    tickets.
 3. **New ticket**: type e.g. `XYZ-1234` and press Enter or *Check* (case-insensitive).
-4. Read the result: a **summary line** (number of conflicts and how many pool packages are affected), any warnings,
-   then the **List** or **Graph** tab. A green "No relation to the release pool" means no findings.
+4. Read the result: a **summary line** (number of findings and how many pool packages are affected), any warnings,
+   then the **List** or **Graph** tab. A green "No relation to the release pool" means zero findings **and** zero
+   warnings (and every pool ticket has assets). With zero findings but a warning the line is amber instead, e.g.
+   "Nothing to compare: no entity carries XYZ-123" or "No findings, but the check is incomplete (see warnings)".
+   A caveat under the summary reminds that the check is based on change lines in `node_comment` and direct,
+   resolved dependencies only.
 
 ## What is reported
 
@@ -61,6 +65,10 @@ only highlight the package. With no findings the grayed-out pool is shown.
 * Tickets exist only where the change lines in `node_comment` are maintained (the team's own convention). An entity
   changed without a change line is invisible to the check.
 * The comparison is by **tickets**, not by release contents: the app does not know what is actually deployed.
+* Only **direct (one-hop)** dependencies are checked: new entity -> helper in a non-pool package -> pool entity is
+  **not** reported (the helper's package is not a pool package, and the chain is not followed).
+* The green "No relation to the release pool" requires zero findings **and** zero warnings (and no pool ticket without
+  assets); anything that limited the comparison turns it into a neutral (amber) line.
 * A dependency between two entities of the new ticket itself is ignored unless one of them also carries a pool ticket.
 * Mutual dependencies between the same two entities at equal severity are shown once, as `depends_on_*`.
 * Dependencies inside one package are listed but draw no edge.

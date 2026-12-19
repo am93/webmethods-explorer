@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from app.api.deps import SessionDep
 from app.api.release_check_schemas import ReleaseCheckOut
@@ -26,8 +26,9 @@ class PoolOut(BaseModel):
 
 
 class PoolIn(BaseModel):
-    # Entries are validated by the service so that the message can name the first bad one.
-    tickets: Annotated[list[str], Field(max_length=2000)]
+    # Entries are validated by the service so that the message can name the first bad one; the length cap only
+    # bounds the request (a ticket is far shorter).
+    tickets: Annotated[list[Annotated[str, StringConstraints(max_length=200)]], Field(max_length=2000)]
 
 
 def _inst(s: SessionDep, iid: str) -> None:

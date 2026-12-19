@@ -24,6 +24,6 @@ test("a package filter keeps findings on either side", () => {
 
 test("summary text counts kinds and affected pool packages", () => {
   // 6 findings: 1 shared entity, 4 dependencies, 1 same package; packages Zeta, Pool, Alpha, Beta, Other (+2 idle pool nodes)
-  expect(summaryText(result(F))).toBe("6 conflicts: 1 shared entity, 4 dependencies, 1 same-package entity; 5 of 7 pool packages affected");
-  expect(summaryText(result([F[1]]))).toBe("1 conflict: 1 dependency; 2 of 4 pool packages affected");
+  expect(summaryText(result(F))).toBe("6 findings: 1 shared entity, 4 dependencies, 1 same-package entity; 5 of 7 pool packages affected");
+  expect(summaryText(result([F[1]]))).toBe("1 finding: 1 dependency; 2 of 4 pool packages affected");
 });
