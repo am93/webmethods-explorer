@@ -426,26 +426,42 @@ def _reresolve_unresolved(s: Session, instance_id: str, scan_id: str) -> None:
             s.delete(d)
 
 
-def _code_searched_packages(sf, instance_id: str) -> frozenset[str]:
+def _code_searched_packages(sf, instance_id: str) -> dict[str, frozenset[str]]:
+    """Packages a code scan has searched -> their Java services whose source was not found."""
     with sf() as s:
-        return frozenset(
-            name for name, raw in s.execute(select(Package.name, Package.raw).where(Package.instance_id == instance_id))
+        return {
+            name: frozenset((raw or {}).get("code_scan", {}).get("missing") or ())
+            for name, raw in s.execute(select(Package.name, Package.raw).where(Package.instance_id == instance_id))
             if (raw or {}).get("code_scan")
-        )
+        }
 
 
-def _clear_not_analysed(s: Session, instance_id: str, packages: list[str], structural: set[str]) -> None:
-    """The code search covered these packages: drop the 'calls made from inside its code are not analysed' note
-    (kept: any other problem text of the asset)."""
-    from app.scanner.folder_source import LEGACY_TEXT_ONLY_MARK, NOT_ANALYSED_MARK, NOT_ANALYSED_PREFIX
+def _apply_code_notes(
+    s: Session, instance_id: str, package: str, searched: set[str], missing: set[str], structural: set[str]
+) -> None:
+    """After a code search of ``package``: every asset that was searched loses the 'calls made from inside its
+    code are not analysed' note; a Java service without a readable source gets a specific note instead. Other
+    problem text of an asset is kept."""
+    from app.scanner.folder_source import (
+        JAVA_MISSING_MARK,
+        JAVA_SOURCE_MISSING,
+        LEGACY_TEXT_ONLY_MARK,
+        NOT_ANALYSED_MARK,
+        NOT_ANALYSED_PREFIX,
+    )
 
-    for chunk in _chunks(packages):
+    def ours(p: str) -> bool:
+        return p.startswith(JAVA_MISSING_MARK) or (
+            p.startswith(NOT_ANALYSED_PREFIX) and (NOT_ANALYSED_MARK in p or LEGACY_TEXT_ONLY_MARK in p))
+
+    for chunk in _chunks(sorted(searched | missing)):
         rows = s.execute(select(Asset).where(
-            Asset.instance_id == instance_id, Asset.package_name.in_(chunk), Asset.removed_at.is_(None),
-            Asset.references_error.is_not(None), Asset.asset_type.not_in(structural))).scalars()
+            Asset.instance_id == instance_id, Asset.package_name == package, Asset.removed_at.is_(None),
+            Asset.qualified_name.in_(chunk), Asset.asset_type.not_in(structural))).scalars()
         for a in rows:
-            keep = [p for p in (a.references_error or "").split("; ")
-                    if not (p.startswith(NOT_ANALYSED_PREFIX) and (NOT_ANALYSED_MARK in p or LEGACY_TEXT_ONLY_MARK in p))]
+            keep = [p for p in (a.references_error or "").split("; ") if p and not ours(p)]
+            if a.qualified_name in missing:
+                keep.append(JAVA_SOURCE_MISSING)
             new = "; ".join(keep) or None
             if new != a.references_error:
                 a.references_error = new
@@ -453,15 +469,24 @@ def _clear_not_analysed(s: Session, instance_id: str, packages: list[str], struc
 
 def _code_analysis(
     sf, instance_id: str, scan_id: str, source, package_names: list[str], run: _Run | None = None,
-    incremental: bool = False,
+    incremental: bool = False, workers: int = 1,
 ) -> tuple[int, list[str]]:
     """Optional text search of Java sources and non-flow node files for names of known assets.
 
     The slow part (reading files) runs with NO open database transaction, so progress updates and
     other requests are never blocked; the results are written in one short transaction at the end.
+    Packages are searched by up to ``workers`` threads (read-only work, results merged in listing order).
     """
+    from concurrent.futures import ThreadPoolExecutor
+
     from app.scanner.asset_types import REGISTRY as REG
-    from app.scanner.code_analysis import EVIDENCE_SOURCE, CodeAsset, analyse_package, package_fingerprint
+    from app.scanner.code_analysis import (
+        EVIDENCE_SOURCE,
+        CodeAsset,
+        PackageAnalysis,
+        analyse_package_ex,
+        package_fingerprint,
+    )
 
     structural = {REG.normalize("flow"), REG.normalize("record")}
     refs: list[RawRef] = []
@@ -475,55 +500,76 @@ def _code_analysis(
                 Package.instance_id == instance_id, Package.name.in_(package_names))):
             previous[pname] = dict((praw or {}).get("code_scan") or {})
         for pkg in package_names:
-            rows = s.execute(select(Asset.qualified_name, Asset.asset_type, Asset.namespace_path, Asset.name,
-                                    Asset.extraction_status)
+            rows = s.execute(select(Asset.qualified_name, Asset.asset_type, Asset.namespace_path, Asset.name)
                              .where(Asset.instance_id == instance_id, Asset.package_name == pkg,
                                     Asset.removed_at.is_(None))).all()
             package_assets[pkg] = [CodeAsset(qn, typ, nsp or "", name, typ in structural)
-                                   for qn, typ, nsp, name, st in rows]
+                                   for qn, typ, nsp, name in rows]
     known_fp = hashlib.sha256("\n".join(sorted(known)).encode()).hexdigest()
     fingerprints: dict[str, dict] = {}
+    results: dict[str, PackageAnalysis] = {}
     analysed: list[str] = []
     if run is not None:
         run.packages_total, run.packages_done = len(package_names), 0
-    for n, pkg in enumerate(package_names, 1):
-        if run is not None:
-            if run.cancel.is_set():
-                return 0, warnings  # cancelled: keep the previous results, write nothing
-            run.current_package = pkg
-            run.activity, run.activity_since = f"searching code in {pkg}", time.monotonic()
-        pkg_dir = source.package_dir(pkg)
-        if pkg_dir is not None:
+
+    def work(pkg: str, pkg_dir) -> PackageAnalysis:  # runs in a worker thread: reads files only
+        if run is not None and run.stop.is_set():
+            raise ScanStopped("scan cancelled")
+        return analyse_package_ex(pkg_dir, package_assets.get(pkg, []), known)
+
+    pool = ThreadPoolExecutor(max(1, workers), thread_name_prefix="wm-code")
+    try:
+        pending: list[tuple[int, str, object]] = []
+        for n, pkg in enumerate(package_names, 1):
+            pkg_dir = source.package_dir(pkg)
+            if pkg_dir is None:
+                pending.append((n, pkg, None))
+                continue
             fp = {"files": package_fingerprint(pkg_dir, package_assets.get(pkg, [])), "known": known_fp}
             if incremental and previous.get(pkg, {}).get("files") == fp["files"] \
                     and previous[pkg].get("known") == known_fp:
-                if run is not None:
-                    run.packages_done = n
-                continue  # nothing this search reads has changed since its last code scan
+                pending.append((n, pkg, None))  # nothing this search reads has changed since its last scan
+                continue
             fingerprints[pkg] = fp
-            analysed.append(pkg)
-            found, warns = analyse_package(pkg_dir, package_assets.get(pkg, []), known)
-            warnings.extend(warns)
-            for r in found:
-                refs.append(RawRef(
-                    owner_qualified_name=r.owner_qualified_name, owner_package=pkg, owner_type=r.owner_type,
-                    other_qualified_name=r.target_qualified_name, relationship_type=r.relationship_type,
-                    discovery_method="inferred", confidence="inferred", evidence_source=EVIDENCE_SOURCE,
-                    evidence={"file": r.file, "line": r.line, **({"via": r.via} if r.via else {})},
-                ))
-        if run is not None:
-            run.packages_done = n
+            pending.append((n, pkg, pool.submit(work, pkg, pkg_dir)))
+        for n, pkg, fut in pending:  # consumed in listing order: deterministic results and progress
+            if run is not None:
+                if run.cancel.is_set():
+                    return 0, warnings  # cancelled: keep the previous results, write nothing
+                run.current_package = pkg
+                run.activity, run.activity_since = f"searching code in {pkg}", time.monotonic()
+            if fut is not None:
+                try:
+                    res = fut.result()
+                except ScanStopped:
+                    return 0, warnings
+                results[pkg] = res
+                analysed.append(pkg)
+                warnings.extend(res.warnings)
+                for r in res.refs:
+                    refs.append(RawRef(
+                        owner_qualified_name=r.owner_qualified_name, owner_package=pkg, owner_type=r.owner_type,
+                        other_qualified_name=r.target_qualified_name, relationship_type=r.relationship_type,
+                        discovery_method="inferred", confidence="inferred", evidence_source=EVIDENCE_SOURCE,
+                        evidence={"file": r.file, "line": r.line, **({"via": r.via} if r.via else {})},
+                    ))
+            if run is not None:
+                run.packages_done = n
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
     if run is not None:
         run.activity = None
     with sf() as s, s.begin():  # short write transaction
         s.execute(delete(Dependency).where(
             Dependency.instance_id == instance_id, Dependency.evidence_source == EVIDENCE_SOURCE,
             Dependency.source_package.in_(analysed)))
-        _clear_not_analysed(s, instance_id, analysed, structural)
+        for pname, res in results.items():
+            _apply_code_notes(s, instance_id, pname, res.searched, res.missing_source, structural)
         for pname, fp in fingerprints.items():  # remember what was searched, for incremental code scans
             pk = s.scalar(select(Package).where(Package.instance_id == instance_id, Package.name == pname))
-            if pk is not None:
-                pk.raw = {**(pk.raw or {}), "code_scan": {**fp, "at": utcnow().isoformat()}}
+            if pk is not None and pname in results:
+                pk.raw = {**(pk.raw or {}), "code_scan": {
+                    **fp, "missing": sorted(results[pname].missing_source), "at": utcnow().isoformat()}}
         result = resolve_references(s, instance_id, refs)
         inserted = store_dependencies(s, instance_id, [d for d in result.dependencies if d.target_asset_id],
                                       scan_id=scan_id)
@@ -988,7 +1034,7 @@ class ScanManager:
             try:
                 found, warns = await self._db(
                     _code_analysis, self.sf, iid, run.scan_id, source, sorted(names), run,
-                    run.kind == "code_incremental",
+                    run.kind == "code_incremental", run.concurrency,
                 )
                 run.counters.dependencies_discovered += found
                 if warns:

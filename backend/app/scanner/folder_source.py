@@ -213,6 +213,11 @@ NOT_ANALYSED = (
     "service type '{svc_type}': calls made from inside its code are not analysed "
     "(only references in its signature are known)"
 )
+JAVA_SOURCE_MISSING = (
+    "Java source file not found for this service (expected under code/source/, in a file named after its "
+    "folder), so calls made from its code are unknown"
+)
+JAVA_MISSING_MARK = "Java source file not found"
 NOT_ANALYSED_PREFIX = "service type '"
 NOT_ANALYSED_MARK = "calls made from inside its code are not analysed"
 LEGACY_TEXT_ONLY_MARK = "searched as text only"
@@ -227,7 +232,8 @@ class FolderInventorySource:
         self.analyze_code = analyze_code  # set once, before packages are read
         # Packages a code scan already searched (their inferred dependencies are kept): a plain scan must not
         # claim their code is "not analysed". Set once by the scan manager, before packages are read.
-        self.code_searched: frozenset[str] = frozenset()
+        # package -> its Java services whose source was NOT found at that scan (their note must stay).
+        self.code_searched: dict[str, frozenset[str]] = {}
         # Shared between worker threads / tasks: everything mutable below is guarded by ``_lock``;
         # ``_pkg_dirs`` is replaced wholesale by the listing and never mutated afterwards.
         self._lock = threading.Lock()
@@ -357,6 +363,7 @@ class FolderInventorySource:
     ) -> tuple[list[RawAsset], list[str]]:
         ns_root = pkg_dir / "ns"
         searched = self.analyze_code or package in self.code_searched
+        missing = self.code_searched.get(package, frozenset())
         warnings: list[str] = []
         assets: list[RawAsset] = []
         if ns_root.is_symlink():
@@ -371,7 +378,7 @@ class FolderInventorySource:
         for parts, files in _walk_assets(str(ns_root), on_error, self.stop_event):
             qn = (".".join(parts[:-1]) + ":" if len(parts) > 1 else "") + parts[-1]
             assets.append(
-                self._read_asset(qn, files.get(FLOW_FILE), files[NODE_FILE], parts, stats, searched)
+                self._read_asset(qn, files.get(FLOW_FILE), files[NODE_FILE], parts, stats, searched, missing)
             )
         if walk_errors:
             # An incomplete listing must never look complete: fail the package (the scan becomes
@@ -384,6 +391,7 @@ class FolderInventorySource:
     def _read_asset(
         self, qn: str, flow_entry: os.DirEntry[str] | None, node_entry: os.DirEntry[str],
         parts: tuple[str, ...], stats: ReadStats, searched: bool = False,
+        missing: frozenset[str] = frozenset(),
     ) -> RawAsset:
         ra = RawAsset(qualified_name=qn)
         node_ld = _load_xml(node_entry.path, NODE_FILE, _entry_is_symlink(node_entry), stats)
@@ -441,6 +449,8 @@ class FolderInventorySource:
             problems.append("flow.xml is missing, so the calls made by this flow service are unknown")
         if svc_type and svc_type != "flow" and not searched:
             problems.append(NOT_ANALYSED.format(svc_type=svc_type))  # with code analysis on it IS searched
+        elif svc_type and qn in missing:
+            problems.append(JAVA_SOURCE_MISSING)  # searched, but this service has no readable Java source
         if problems:
             ra.references_error = "; ".join(problems)
         # dependents are not stored in files: they are derived from other assets' references

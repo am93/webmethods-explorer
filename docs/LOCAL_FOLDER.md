@@ -87,3 +87,19 @@ known asset names changed (a new asset can be referenced by old code). The finge
 Assets the code search covered are no longer listed as problems: the note "calls made from inside its code are not
 analysed" is removed from them by the code scan (and never added by a scan that has code analysis on). Without a
 code search the note stays, because the gap is real.
+
+### Java services
+
+A Java service lives in a class named after its folder (`code/source/a/b/Util.java` for the folder `a.b.Util`),
+and each service is a method of that class named like the service. The code search reads **only** the class files
+that belong to a Java service folder of the package (other `.java` files are counted, never opened), tokenises
+each file once (linear time; strings and comments are skipped, braces are counted) and attributes every known
+asset name found inside a service's method to **that service only**. A name found outside the service methods
+(a helper, a field) could belong to any service of the class and is attributed to all of them. Names built at
+runtime are invisible. Several packages are searched in parallel (the instance's "Parallel packages" setting).
+
+Problem list: a Java service whose class file was found and read loses the "not analysed" note, also after later
+plain scans. A Java service **without** a readable source file gets the specific note "Java source file not
+found ..." instead (so it is still listed), also after later plain scans, until a code scan finds the source.
+The attribution to methods is a heuristic: unusual layouts (methods of nested classes, services whose method
+name differs from the service name) fall back to the conservative "all services of the class".
