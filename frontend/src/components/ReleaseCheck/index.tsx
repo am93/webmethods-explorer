@@ -181,6 +181,12 @@ export default function ReleaseCheckView() {
             </div>
           </>
         )}
+        {result.findings.length === 0 && (
+          // No findings: no list, but the graph still shows the (all grayed-out) pool, or says the pool has no packages.
+          <div role="region" aria-label="Pool packages" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <ReleaseGraph result={result} selectedPackage={selectedPackage} onSelectPackage={onSelectPackage} />
+          </div>
+        )}
         </div>
       </>
     );

@@ -319,3 +319,21 @@ test("List/Graph sub-tabs: arrow keys, Home and End move focus and activate (rov
   fireEvent.keyDown(graph, { key: "a" });
   expect(graph).toHaveAttribute("aria-selected", "true");
 });
+
+test("no findings: the graph still shows the grayed-out pool; an empty pool graph says so", async () => {
+  const idle = { id: "pkg:Idle", package: "Idle", role: "pool" as const, state: "dimmed" as const, pool_tickets: ["XYZ-1"], new_entity_count: 0, finding_count: 0 };
+  let graph: ReleaseCheckOut["graph"] = { nodes: [idle], edges: [] };
+  backend([["XYZ-1", 1, 1]], () => [200, result([], { graph })]);
+  renderView();
+  await screen.findByText("XYZ-1");
+  submit("NEW-1");
+  expect(await screen.findByText("No relation to the release pool")).toBeInTheDocument();
+  expect(screen.queryByRole("tablist", { name: "Result view" })).toBeNull();
+  const region = screen.getByRole("region", { name: "Pool packages" });
+  await vi.waitFor(() => expect(within(region).getByTestId("release-node")).toHaveAttribute("aria-disabled", "true"));
+
+  graph = { nodes: [], edges: [] };
+  submit("NEW-2");
+  await screen.findByText(/No pool packages to show/);
+  expect(screen.queryByTestId("release-node")).toBeNull();
+});
