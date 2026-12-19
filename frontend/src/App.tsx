@@ -3,6 +3,7 @@ import AppLayout from "./components/Layout/AppLayout";
 import PackageBrowser from "./components/PackageTree";
 import EntityDetails from "./components/EntityDetails";
 import DependencyGraph from "./components/DependencyGraph";
+import { useReleaseViewProps } from "./components/ReleaseCheck/appView";
 import { Eraser } from "lucide-react";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { inventoryApi } from "./api/inventoryApi";
@@ -135,5 +136,6 @@ function GraphPane() {
 
 export default function App() {
   useThemeSync();
-  return <AppLayout browser={<PackageBrowser />} graph={<GraphPane />} details={<EntityDetails />} />;
+  const releaseView = useReleaseViewProps();
+  return <AppLayout browser={<PackageBrowser />} graph={<GraphPane />} details={<EntityDetails />} {...releaseView} />;
 }

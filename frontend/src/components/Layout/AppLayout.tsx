@@ -36,9 +36,16 @@ export interface AppLayoutProps {
   browser: ReactNode;
   graph: ReactNode;
   details: ReactNode;
+  /** Optional header control next to the title (the "Explorer | Release check" view toggle). */
+  viewToggle?: ReactNode;
+  /**
+   * Optional second top-level view. The explorer panels stay mounted (hidden) while it is shown, so their state
+   * (graph seeds, selection, expanded tree) survives switching back.
+   */
+  altView?: { show: boolean; panelId: string; labelledBy: string; content: ReactNode; explorerPanelId: string; explorerLabelledBy: string };
 }
 
-export default function AppLayout({ browser, graph, details }: AppLayoutProps) {
+export default function AppLayout({ browser, graph, details, viewToggle, altView }: AppLayoutProps) {
   const [about, setAbout] = useState(false);
   return (
     <div className="relative flex h-full flex-col">
@@ -46,6 +53,7 @@ export default function AppLayout({ browser, graph, details }: AppLayoutProps) {
         <Network size={18} className="text-accent" />
         <span className="text-sm font-semibold">webMethods Explorer</span>
         <span className="ml-2 text-xs text-muted">read-only dependency explorer</span>
+        {viewToggle}
         <div className="ml-auto flex items-center gap-1">
           <button aria-label="Instances" title="Instances" onClick={() => dialogStore.open("instances")} className="rounded p-1.5 text-muted hover:bg-line hover:text-ink">
             <Server size={16} />
@@ -63,22 +71,35 @@ export default function AppLayout({ browser, graph, details }: AppLayoutProps) {
       </header>
       {about && <About onClose={() => setAbout(false)} />}
       <ManagementDialogs />
-      <Group orientation="horizontal" className="flex-1">
-        <Panel defaultSize="22%" minSize="14%" className="flex flex-col bg-panel">
-          <PanelHeader>Packages</PanelHeader>
-          <div className="min-h-0 flex-1 overflow-auto">{browser}</div>
-        </Panel>
-        <Handle />
-        <Panel minSize="30%" className="flex flex-col">
-          <PanelHeader>Dependency graph</PanelHeader>
-          <div className="min-h-0 flex-1">{graph}</div>
-        </Panel>
-        <Handle />
-        <Panel defaultSize="24%" minSize="14%" className="flex flex-col bg-panel">
-          <PanelHeader>Details</PanelHeader>
-          <div className="min-h-0 flex-1 overflow-auto">{details}</div>
-        </Panel>
-      </Group>
+      <div
+        className="flex min-h-0 flex-1"
+        id={altView?.explorerPanelId}
+        role={altView ? "tabpanel" : undefined}
+        aria-labelledby={altView?.explorerLabelledBy}
+        hidden={altView?.show || undefined}
+      >
+        <Group orientation="horizontal" className="flex-1">
+          <Panel defaultSize="22%" minSize="14%" className="flex flex-col bg-panel">
+            <PanelHeader>Packages</PanelHeader>
+            <div className="min-h-0 flex-1 overflow-auto">{browser}</div>
+          </Panel>
+          <Handle />
+          <Panel minSize="30%" className="flex flex-col">
+            <PanelHeader>Dependency graph</PanelHeader>
+            <div className="min-h-0 flex-1">{graph}</div>
+          </Panel>
+          <Handle />
+          <Panel defaultSize="24%" minSize="14%" className="flex flex-col bg-panel">
+            <PanelHeader>Details</PanelHeader>
+            <div className="min-h-0 flex-1 overflow-auto">{details}</div>
+          </Panel>
+        </Group>
+      </div>
+      {altView && (
+        <div id={altView.panelId} role="tabpanel" aria-labelledby={altView.labelledBy} hidden={!altView.show} className="min-h-0 flex-1">
+          {altView.content}
+        </div>
+      )}
     </div>
   );
 }

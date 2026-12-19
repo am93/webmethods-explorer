@@ -1,0 +1,180 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { vi } from "vitest";
+import ReleaseCheckView from "./index";
+import { selectionStore } from "../../stores/selectionStore";
+import { viewStore } from "./viewStore";
+import { finding, poolOut, result } from "./testData";
+import type { ReleaseCheckOut } from "../../api/releaseTypes";
+
+type Call = { method: string; url: string; body: unknown };
+
+/** A fake backend: the pool lives in `pool`; the check answers with `check(ticket)`. */
+function backend(initial: [string, number, number][], check: (t: string) => [number, unknown] = () => [200, result([])]) {
+  let pool = [...initial];
+  const calls: Call[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    const body = init?.body ? JSON.parse(String(init.body)) as { tickets: string[] } : undefined;
+    calls.push({ method, url, body });
+    const ok = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s });
+    if (url.includes("/ticket-pool")) {
+      if (method === "PUT") pool = body!.tickets.map((t) => [t, 1, 1]);
+      if (method === "POST") pool = [...pool, ...body!.tickets.map((t): [string, number, number] => [t, t === "XYZ-0" ? 0 : 1, 1])];
+      if (method === "DELETE") {
+        const t = decodeURIComponent(url.split("/").pop()!);
+        pool = pool.filter((p) => p[0] !== t);
+        return new Response(null, { status: 204 });
+      }
+      return ok(poolOut(pool));
+    }
+    if (url.includes("/release-check")) {
+      const [s, b] = check(new URL(url, "http://x").searchParams.get("ticket")!);
+      return ok(b, s);
+    }
+    return ok({ detail: "unexpected" }, 404);
+  }));
+  return calls;
+}
+
+function renderView() {
+  return render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <ReleaseCheckView />
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  selectionStore.reset();
+  viewStore.reset();
+  act(() => selectionStore.setInstance("i1"));
+});
+afterEach(() => vi.unstubAllGlobals());
+
+const chipOf = (t: string) => within(screen.getByRole("list", { name: "Pool tickets" })).getByText(t).closest("li")!;
+const newTicket = () => screen.getByLabelText("New ticket");
+const submit = (t: string) => {
+  fireEvent.change(newTicket(), { target: { value: t } });
+  fireEvent.submit(newTicket().closest("form")!);
+};
+
+test("without an instance it asks to select one", () => {
+  act(() => selectionStore.setInstance(null));
+  backend([]);
+  renderView();
+  expect(screen.getByText(/Select an instance/)).toBeInTheDocument();
+});
+
+test("empty pool: asks to add tickets first and Check is disabled", async () => {
+  backend([]);
+  renderView();
+  expect(await screen.findByText("Add tickets to the pool first.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Check" })).toBeDisabled();
+  expect(screen.getByText("0 tickets")).toBeInTheDocument();
+});
+
+test("pasting tickets adds the valid ones (POST) and lists the invalid ones", async () => {
+  const calls = backend([["XYZ-1", 3, 2]]);
+  renderView();
+  await screen.findByText("XYZ-1");
+  fireEvent.change(screen.getByLabelText("Tickets to add"), { target: { value: "xyz-2, XYZ-1;foo\nXYZ-0 bar" } });
+  fireEvent.click(screen.getByRole("button", { name: /Add to pool/ }));
+  expect(await screen.findByText("XYZ-2")).toBeInTheDocument();
+  expect(calls.filter((c) => c.method === "POST")).toEqual([{ method: "POST", url: "/api/instances/i1/ticket-pool", body: { tickets: ["XYZ-2", "XYZ-0"] } }]);
+  expect(screen.getByRole("alert")).toHaveTextContent("foo, bar");
+  expect(screen.getByText(/Already in the pool/)).toHaveTextContent("XYZ-1");
+  expect(screen.getByLabelText("Tickets to add")).toHaveValue("foo bar"); // the rejected entries stay to be fixed
+  // the ticket without assets carries a warning
+  const chip = chipOf("XYZ-0");
+  expect(chip).toHaveAttribute("title", "no assets found with this ticket");
+  expect(within(chip).getByText(/no assets found/)).toBeInTheDocument();
+  expect(chipOf("XYZ-1")).not.toHaveTextContent(/no assets/);
+  expect(screen.getByText("3 tickets")).toBeInTheDocument();
+});
+
+test("a chip's remove button DELETEs that ticket", async () => {
+  const calls = backend([["XYZ-1", 1, 1], ["XYZ-2", 1, 1]]);
+  renderView();
+  fireEvent.click(await screen.findByRole("button", { name: "Remove XYZ-1" }));
+  await vi.waitFor(() => expect(screen.queryByText("XYZ-1")).toBeNull());
+  expect(calls.filter((c) => c.method === "DELETE").map((c) => c.url)).toEqual(["/api/instances/i1/ticket-pool/XYZ-1"]);
+});
+
+test("Clear pool asks inline, Cancel keeps it, Clear PUTs an empty pool", async () => {
+  const calls = backend([["XYZ-1", 1, 1]]);
+  renderView();
+  await screen.findByText("XYZ-1");
+  fireEvent.click(screen.getByRole("button", { name: /Clear pool/ }));
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(calls.some((c) => c.method === "PUT")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: /Clear pool/ }));
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Clear" }));
+  expect(await screen.findByText("Add tickets to the pool first.")).toBeInTheDocument();
+  expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ tickets: [] });
+});
+
+test("the new ticket is validated client side; blank or invalid is never sent", async () => {
+  const calls = backend([["XYZ-1", 1, 1]]);
+  renderView();
+  await screen.findByText("XYZ-1");
+  submit("   ");
+  expect(screen.getByRole("alert")).toHaveTextContent(/Enter a ticket/);
+  submit("XYZ 12");
+  expect(screen.getByRole("alert")).toHaveTextContent(/not a ticket/);
+  expect(calls.some((c) => c.url.includes("release-check"))).toBe(false);
+});
+
+test("Check (Enter) shows the summary, warnings, truncation notice and the grouped list", async () => {
+  const findings = [finding("shared_entity", "Alpha", "a:a", ["Alpha", "a:a"]), finding("depends_on_pool_entity", "Alpha", "a:b", ["Pool", "p:x"])];
+  const calls = backend([["XYZ-1", 1, 1], ["XYZ-2", 1, 1]], () => [200, result(findings, { warnings: ["2 unresolved references of the new ticket were not checked"], truncated: true })]);
+  renderView();
+  await screen.findByText("XYZ-1");
+  submit("new-1");
+  expect(newTicket()).toHaveValue("NEW-1");
+  expect(await screen.findByText(/2 conflicts: 1 shared entity, 1 dependency; 2 of 4 pool packages affected/)).toBeInTheDocument();
+  expect(calls.filter((c) => c.url.includes("release-check")).map((c) => c.url)).toEqual(["/api/instances/i1/release-check?ticket=NEW-1"]);
+  expect(within(screen.getByRole("list", { name: "Warnings" })).getByText(/unresolved references/)).toBeInTheDocument();
+  expect(screen.getByText(/result was truncated/)).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "List" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tab", { name: "Graph" })).toBeDisabled();
+  expect(screen.queryByText(/comes next/i)).toBeNull();
+  expect(screen.getByRole("list", { name: "Same entity changed in both" })).toBeInTheDocument();
+  // the result was computed on the current pool: its distinct package count is shown with the pool
+  expect(screen.getByText("2 tickets, 4 packages")).toBeInTheDocument();
+});
+
+test("no findings: a green 'No relation to the release pool' and no list", async () => {
+  backend([["XYZ-1", 1, 1]], () => [200, result([])]);
+  renderView();
+  await screen.findByText("XYZ-1");
+  submit("NEW-1");
+  expect(await screen.findByText("No relation to the release pool")).toBeInTheDocument();
+  expect(screen.queryByRole("tab", { name: "List" })).toBeNull();
+});
+
+test("an API error shows its detail", async () => {
+  backend([["XYZ-1", 1, 1]], () => [422, { detail: "Invalid ticket: expected letters" }]);
+  renderView();
+  await screen.findByText("XYZ-1");
+  submit("NEW-1");
+  expect(await screen.findByText(/Check failed: Invalid ticket: expected letters/)).toBeInTheDocument();
+});
+
+test("changing the instance resets the result; Open in explorer switches view and selects the entity", async () => {
+  const r: ReleaseCheckOut = result([finding("depends_on_pool_entity", "Alpha", "a:b", ["Pool", "p:x"])]);
+  backend([["XYZ-1", 1, 1]], () => [200, r]);
+  renderView();
+  await screen.findByText("XYZ-1");
+  submit("NEW-1");
+  await screen.findByText(/1 conflict/);
+  act(() => viewStore.set("release"));
+  fireEvent.click(screen.getByRole("button", { name: "Open a:b in explorer" }));
+  expect(viewStore.get()).toBe("explorer");
+  expect(selectionStore.getState().activeAssetId).toBe("Alpha/a:b");
+  act(() => selectionStore.setInstance("i2"));
+  await screen.findByText("XYZ-1");
+  expect(screen.queryByText(/1 conflict/)).toBeNull();
+  expect(screen.getByText(/Enter a new ticket/)).toBeInTheDocument();
+});

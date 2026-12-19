@@ -1,0 +1,44 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { releaseApi } from "../../api/releaseApi";
+import type { PoolOut } from "../../api/releaseTypes";
+
+export const releaseKeys = {
+  pool: (iid: string) => ["release", "pool", iid] as const,
+  checks: (iid: string) => ["release", "check", iid] as const,
+  check: (iid: string, ticket: string) => ["release", "check", iid, ticket] as const,
+};
+
+export const usePool = (iid: string | null) =>
+  useQuery({ queryKey: releaseKeys.pool(iid ?? ""), queryFn: () => releaseApi.getPool(iid!), enabled: !!iid });
+
+/** A blank ticket is never sent (the query is disabled). 4xx answers are shown at once, not retried. */
+export const useReleaseCheck = (iid: string | null, ticket: string | null) =>
+  useQuery({
+    queryKey: releaseKeys.check(iid ?? "", ticket ?? ""),
+    queryFn: () => releaseApi.check(iid!, ticket!),
+    enabled: !!iid && !!ticket,
+    retry: false,
+    staleTime: 0,
+  });
+
+export type PoolChange = { op: "add"; tickets: string[] } | { op: "replace"; tickets: string[] } | { op: "remove"; ticket: string };
+
+/** Pool edits: the answer (or a refetch after DELETE) refreshes the pool; results computed on the old pool go stale. */
+export function usePoolMutation(iid: string | null) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (c: PoolChange): Promise<PoolOut | undefined> => {
+      if (!iid) throw new Error("No instance selected");
+      if (c.op === "add") return releaseApi.addToPool(iid, c.tickets);
+      if (c.op === "replace") return releaseApi.replacePool(iid, c.tickets);
+      await releaseApi.removeFromPool(iid, c.ticket);
+      return undefined;
+    },
+    onSuccess: async (data) => {
+      if (!iid) return;
+      if (data) qc.setQueryData(releaseKeys.pool(iid), data);
+      else await qc.invalidateQueries({ queryKey: releaseKeys.pool(iid) });
+      await qc.invalidateQueries({ queryKey: releaseKeys.checks(iid) });
+    },
+  });
+}
