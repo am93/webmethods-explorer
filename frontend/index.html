@@ -3,6 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- Apply the saved theme before first paint (no flash). Keep the id list in sync with src/theme/themes.ts (a test checks it). Offline: no external requests. -->
+    <script>
+      (function () {
+        var id = "dark", saved = null;
+        var ids = ["dark", "light", "latte", "frappe", "macchiato", "mocha"];
+        try { saved = window.localStorage.getItem("wm-explorer-theme"); } catch (e) {}
+        if (ids.indexOf(saved) >= 0) id = saved;
+        else {
+          // System (or unreadable/corrupt storage): follow the OS; kept outside the storage try on purpose.
+          try { if (window.matchMedia && !window.matchMedia("(prefers-color-scheme: dark)").matches) id = "light"; } catch (e) {}
+        }
+        document.documentElement.setAttribute("data-theme", id);
+      })();
+    </script>
     <title>webMethods Explorer</title>
   </head>
   <body>

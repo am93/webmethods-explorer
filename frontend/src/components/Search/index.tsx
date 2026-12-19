@@ -9,7 +9,7 @@ import { emptyFilters, isSearchActive, type SearchState } from "./searchState";
 const PAGE_SIZE = 50;
 const MAX_PAGE = 500; // backend MAX_LIMIT
 
-const selectCls = "min-w-0 flex-1 rounded border border-line bg-surface px-1.5 py-1 text-xs text-ink focus:border-accent focus:outline-none";
+const selectCls = "min-w-0 flex-1 rounded border border-control bg-surface px-1.5 py-1 text-xs text-ink focus:border-accent focus:outline-none";
 
 export function SearchControls({
   instanceId, value, onChange,
@@ -28,7 +28,7 @@ export function SearchControls({
           placeholder="Search assets…"
           value={value.q}
           onChange={(e) => onChange({ ...value, q: e.target.value })}
-          className="w-full rounded border border-line bg-surface py-1 pl-7 pr-7 text-sm placeholder:text-muted focus:border-accent focus:outline-none [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-cancel-button]:appearance-none"
+          className="w-full rounded border border-control bg-surface py-1 pl-7 pr-7 text-sm placeholder:text-muted focus:border-accent focus:outline-none [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-cancel-button]:appearance-none"
         />
         {value.q && (
           <button aria-label="Clear search" onClick={() => onChange({ ...value, q: "" })} className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted hover:text-ink">
@@ -72,7 +72,7 @@ function ResultRow({ a, onReveal }: { a: AssetOut; onReveal: (a: AssetOut) => vo
     <li className="group flex items-center gap-2 border-b border-line/50 px-2 py-1.5 hover:bg-line/40">
       <AssetTypeIcon type={a.asset_type} />
       <button className="min-w-0 flex-1 text-left" onClick={() => selectionStore.focusAsset(a.id)} title={`${a.qualified_name} — ${a.package_name}`}>
-        <div className={`truncate text-sm ${a.deprecated ? "line-through opacity-70" : ""}`}>{a.name}</div>
+        <div className={`truncate text-sm ${a.deprecated ? "line-through text-muted" : ""}`}>{a.name}</div>
         <div className="truncate font-mono text-[11px] text-muted">{a.package_name} · {a.namespace_path || "(root)"}</div>
       </button>
       {a.extraction_status !== "ok" && <ExtractionBadge status={a.extraction_status} />}

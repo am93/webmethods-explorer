@@ -11,6 +11,14 @@ scripts/start.sh                            # http://127.0.0.1:8000
 ```
 Data lives in `.wm-explorer/` (override with `WM_EXPLORER_HOME`).
 
+## Themes
+Settings -> Appearance: System (default, follows the OS light/dark setting live), Dark, Light and the four Catppuccin
+flavours (Latte, Frappe, Macchiato, Mocha). The choice is stored in the browser (`localStorage` key `wm-explorer-theme`)
+and applied before first paint by a tiny inline script in `frontend/index.html`; nothing is fetched from the network.
+Colours live in one table, `frontend/src/theme/themes.ts`, which generates `themes.css` (CSS variables switched by
+`<html data-theme>`). After editing the table run `npx vitest run src/theme -u`; the tests check that every theme defines
+every token and that all text/UI colour pairs meet WCAG AA contrast.
+
 ## Status
 Local-folder scanning only: point an instance at a copy of the Integration Server `Packages` folder
 (see [docs/LOCAL_FOLDER.md](docs/LOCAL_FOLDER.md)). The app never connects to a server and never modifies the folder.

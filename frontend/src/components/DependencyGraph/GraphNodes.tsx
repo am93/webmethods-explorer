@@ -7,6 +7,7 @@ import {
 import type { GraphNode } from "../../api/graphTypes";
 import { ASSET_TYPE_LABEL, packageStyle } from "./graphStyle";
 import { MIN_W } from "./textFit";
+import { useTheme } from "../../theme/themeStore";
 
 export type Emphasis = "none" | "selected" | "upstream" | "downstream" | "dim";
 export type GraphNodeData = { node: GraphNode; emphasis: Emphasis; dir: "RIGHT" | "DOWN"; reference?: boolean } & Record<string, unknown>;
@@ -25,8 +26,11 @@ export const assetIcon = (t?: string): LucideIcon => ASSET_ICON[t ?? "other"] ??
 
 const RING: Record<Emphasis, string> = {
   none: "border-line", selected: "border-accent ring-1 ring-accent",
-  upstream: "border-amber-400/70", downstream: "border-emerald-400/70", dim: "border-line opacity-30",
+  upstream: "border-amber-400/70", downstream: "border-emerald-400/70", dim: "border-line",
 };
+
+/** Dimmed nodes fade by a per-theme opacity (light themes need more than 0.3 to stay legible). */
+const dimmed = (e: Emphasis, dimOpacity: string): { opacity?: number } => (e === "dim" ? { opacity: +dimOpacity } : {});
 
 function Resizer({ selected }: { selected?: boolean }) {
   return <NodeResizer isVisible={!!selected} minWidth={MIN_W} minHeight={36} lineClassName="!border-accent/60" handleClassName="!h-2 !w-2 !rounded-sm !border-accent !bg-surface" />;
@@ -60,15 +64,16 @@ export const PackageNode = memo(function PackageNode({ data, selected }: NodePro
   const { node, emphasis, dir, reference } = data;
   const { togglePackage } = useContext(GraphActionsContext);
   const name = node.package;
+  const { tokens } = useTheme();
   const open = !!(node.expanded || node.related_open);
   return (
-    <div data-testid="node-package" style={packageStyle(name)} className={`h-full w-full rounded-md border bg-panel px-2.5 py-2 text-xs ${RING[emphasis]}`}>
+    <div data-testid="node-package" style={{ ...packageStyle(name, tokens), ...dimmed(emphasis, tokens.dimOpacity) }} className={`h-full w-full rounded-md border bg-panel px-2.5 py-2 text-xs ${RING[emphasis]}`}>
       <Handles dir={dir} />
       <Resizer selected={selected} />
       <div className="flex items-center gap-1.5">
         <Package size={14} className="shrink-0 text-accent" />
         <span className="truncate font-medium" title={name}>{node.label}</span>
-        {reference && <span title="Reference package: the one you added to the graph" className="shrink-0 rounded bg-accent/20 px-1 text-[9px] font-semibold uppercase tracking-wide text-accent">ref</span>}
+        {reference && <span title="Reference package: the one you added to the graph" className="shrink-0 rounded bg-accent/10 px-1 text-[9px] font-semibold uppercase tracking-wide text-accent">ref</span>}
         {node.expandable && (
           <button
             aria-label={open ? `Collapse ${name}` : `Expand ${name}`}
@@ -95,11 +100,12 @@ export function relatedTitle(node: GraphNode): string | undefined {
 export const AssetNode = memo(function AssetNode({ data, selected }: NodeProps<FlowNode>) {
   const { node, emphasis, dir } = data;
   const Icon = assetIcon(node.asset_type);
+  const { tokens } = useTheme();
   const err = node.extraction_status === "error" || node.extraction_status === "partial";
   return (
     <div data-testid="node-asset" data-asset-type={node.asset_type ?? "other"}
       title={relatedTitle(node)}
-      style={packageStyle(node.package)}
+      style={{ ...packageStyle(node.package, tokens), ...dimmed(emphasis, tokens.dimOpacity) }}
       className={`h-full w-full rounded-md border bg-surface px-2.5 py-1.5 text-xs ${RING[emphasis]}`}>
       <Handles dir={dir} />
       <Resizer selected={selected} />
@@ -121,8 +127,9 @@ export const AssetNode = memo(function AssetNode({ data, selected }: NodeProps<F
 
 export const UnresolvedNode = memo(function UnresolvedNode({ data, selected }: NodeProps<FlowNode>) {
   const { node, emphasis, dir } = data;
+  const { tokens } = useTheme();
   return (
-    <div data-testid="node-unresolved"
+    <div data-testid="node-unresolved" style={dimmed(emphasis, tokens.dimOpacity)}
       className={`h-full w-full rounded-md border border-dashed bg-surface px-2.5 py-1.5 text-xs ${emphasis === "none" ? "border-red-400/70" : RING[emphasis]}`}>
       <Handles dir={dir} />
       <Resizer selected={selected} />

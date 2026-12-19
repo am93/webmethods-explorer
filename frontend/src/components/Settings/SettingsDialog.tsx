@@ -5,6 +5,7 @@ import type { AppSettings } from "../../api/managementTypes";
 import { useInstances } from "../../hooks/useInventory";
 import { useBackupNow, useBackups, useRestoreBackup, useSaveSettings, useSettings } from "../../hooks/useSettings";
 import { useSelection } from "../../stores/selectionStore";
+import ThemePicker from "./ThemePicker";
 import { Modal, btn, btnPrimary, fmtTime, input } from "../Instances/Modal";
 
 type Sched = AppSettings["scheduled_scan"];
@@ -138,6 +139,7 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
   return (
     <Modal title="Settings" onClose={onClose}>
       <div className="space-y-5">
+        <section><H>Appearance</H><ThemePicker /></section>
         <section>
           <H>Scheduled scans</H>
           {settings.isLoading && <div className="text-xs text-muted">Loading…</div>}

@@ -10,6 +10,7 @@ import { inventoryKeys } from "./hooks/useInventory";
 import { applyAddRequest, emptySeeds, selectionFor, withPackages, type GraphSeeds, type GraphView } from "./stores/graphSeeds";
 import { pkgName } from "./stores/graphStore";
 import { selectionStore, useSelection } from "./stores/selectionStore";
+import { useThemeSync } from "./theme/themeStore";
 
 const params = new URLSearchParams(window.location.search);
 const MOCK = params.has("mockGraph") || params.has("mockInventory");
@@ -46,9 +47,9 @@ function GraphPane() {
       role="tab"
       aria-selected={seeds.view === v}
       onClick={() => setSeeds((p) => ({ ...p, view: v }))}
-      className={`rounded px-2 py-0.5 ${seeds.view === v ? "bg-accent/25 text-ink" : "text-muted hover:bg-line"}`}
+      className={`rounded px-2 py-0.5 ${seeds.view === v ? "bg-accent/25 text-ink" : "text-muted hover:bg-line hover:text-ink"}`}
     >
-      {label} <span className="text-[10px] opacity-70">{count}</span>
+      {label} <span className="text-[10px]">{count}</span>
     </button>
   );
 
@@ -62,7 +63,7 @@ function GraphPane() {
           onClick={() => setSeeds(emptySeeds)}
           disabled={seeds.packages.length === 0 && seeds.assets.length === 0}
           title="Remove everything from the graph (both views)"
-          className="ml-2 flex items-center gap-1 rounded px-2 py-0.5 text-muted hover:bg-line disabled:opacity-40 disabled:hover:bg-transparent"
+          className="ml-2 flex items-center gap-1 rounded px-2 py-0.5 text-muted hover:bg-line hover:text-ink disabled:opacity-40 disabled:hover:bg-transparent"
         >
           <Eraser size={12} aria-hidden /> Clear graph
         </button>
@@ -96,5 +97,6 @@ function GraphPane() {
 }
 
 export default function App() {
+  useThemeSync();
   return <AppLayout browser={<PackageBrowser />} graph={<GraphPane />} details={<EntityDetails />} />;
 }

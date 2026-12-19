@@ -30,7 +30,9 @@ Rules: API layer never talks to IS or builds SQL directly; scanners never import
 API code; the connector exposes only read operations (GET, or POST to services
 verified read-only) and is the single place IS paths are written.
 Scans run as asyncio tasks owned by a `ScanManager` (one per instance, bounded
-concurrency via semaphore, cooperative cancellation, state persisted in `scan`).
+packages scanned in parallel, `scan_config.concurrency` 1-16 default 4, bounded by a semaphore; all DB writes of a
+scan serialised by one asyncio lock, file reading/parsing without any open transaction, results merged in listing
+order; cooperative cancellation; state persisted in `scan`; per-phase timing in `scan.progress.timing`).
 Blocking SQLite work runs via sync sessions in a thread executor.
 
 ## 2. Database schema (SQLite, SQLAlchemy 2, Alembic)
@@ -83,6 +85,12 @@ custom nodes per type, package-group node, ELK layout worker, filter bar,
 legend, coverage indicator) · `EntityDetails/` · `api/` (typed client, TanStack
 Query) · state: a small Zustand store for selection + graph (nodes/edges
 keyed by id → no duplicates). Graph data is fetched per expansion, never in bulk.
+
+Theming: `src/theme/themes.ts` is the single source of truth (6 themes, hex tokens incl. status palette shades and graph
+colours); `themes.css` is generated from it and switched by `<html data-theme>`; Tailwind tokens (`bg-panel`, `text-muted`,
+`text-red-400`, ...) read CSS variables so components stay theme-agnostic. `themeStore.ts` (useSyncExternalStore) holds the
+choice (System/explicit, localStorage, matchMedia listener); the graph reads resolved hex from the same table for SVG/React
+Flow props. Contrast (WCAG AA) is enforced by tests over the token pairs.
 
 ## 6. Portable packaging
 

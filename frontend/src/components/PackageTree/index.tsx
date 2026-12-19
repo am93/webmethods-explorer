@@ -260,7 +260,7 @@ function PackageTree({ instanceId }: { instanceId: string }) {
           aria-pressed={groupByType}
           onClick={() => setGroupByType((v) => !v)}
           title="Group assets by type within each folder"
-          className={`flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-line ${groupByType ? "bg-line text-ink" : ""}`}
+          className={`flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-line hover:text-ink ${groupByType ? "bg-line text-ink" : ""}`}
         >
           <Layers size={12} /> Group by type
         </button>
@@ -273,7 +273,7 @@ function PackageTree({ instanceId }: { instanceId: string }) {
             placeholder="Filter packages…"
             value={view.text}
             onChange={(e) => setView((v) => ({ ...v, text: e.target.value }))}
-            className="w-full rounded border border-line bg-surface py-0.5 pl-2 pr-6 text-xs placeholder:text-muted focus:border-accent focus:outline-none"
+            className="w-full rounded border border-control bg-surface py-0.5 pl-2 pr-6 text-xs placeholder:text-muted focus:border-accent focus:outline-none"
           />
           {view.text && (
             <button aria-label="Clear package filter" onClick={() => setView((v) => ({ ...v, text: "" }))} className="absolute right-1 top-1/2 -translate-y-1/2 text-muted hover:text-ink">
@@ -282,7 +282,7 @@ function PackageTree({ instanceId }: { instanceId: string }) {
           )}
         </div>
         <div className="flex gap-1">
-          <select aria-label="Sort packages by" value={view.sort} onChange={(e) => setView((v) => ({ ...v, sort: e.target.value as SortKey }))} className="min-w-0 flex-1 rounded border border-line bg-surface px-1 py-0.5 text-xs focus:border-accent focus:outline-none">
+          <select aria-label="Sort packages by" value={view.sort} onChange={(e) => setView((v) => ({ ...v, sort: e.target.value as SortKey }))} className="min-w-0 flex-1 rounded border border-control bg-surface px-1 py-0.5 text-xs focus:border-accent focus:outline-none">
             {(Object.keys(SORT_LABEL) as SortKey[]).map((k) => <option key={k} value={k}>Sort: {SORT_LABEL[k]}</option>)}
           </select>
           <button
@@ -293,7 +293,7 @@ function PackageTree({ instanceId }: { instanceId: string }) {
           >
             {view.dir === "asc" ? <ArrowUp size={12} /> : <ArrowDown size={12} />}
           </button>
-          <select aria-label="Filter packages by status" value={view.status} onChange={(e) => setView((v) => ({ ...v, status: e.target.value as StatusFilter }))} className="min-w-0 flex-1 rounded border border-line bg-surface px-1 py-0.5 text-xs focus:border-accent focus:outline-none">
+          <select aria-label="Filter packages by status" value={view.status} onChange={(e) => setView((v) => ({ ...v, status: e.target.value as StatusFilter }))} className="min-w-0 flex-1 rounded border border-control bg-surface px-1 py-0.5 text-xs focus:border-accent focus:outline-none">
             {(Object.keys(STATUS_LABEL) as StatusFilter[]).map((k) => <option key={k} value={k}>{STATUS_LABEL[k]}</option>)}
           </select>
         </div>
@@ -314,7 +314,7 @@ function PackageTree({ instanceId }: { instanceId: string }) {
         onKeyDown={onKeyDown}
         onFocus={() => !focusedId && setFocusedId(rows[0]?.id ?? null)}
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-        className={`min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${rows.length ? "" : "hidden"}`}
+        className={`min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${rows.length ? "" : "hidden"}`}
       >
         <div style={{ height: rows.length * ROW_HEIGHT, position: "relative" }}>
           {rows.slice(start, end).map((row, i) => {
@@ -335,7 +335,7 @@ function PackageTree({ instanceId }: { instanceId: string }) {
                 style={{ position: "absolute", top: idx * ROW_HEIGHT, height: ROW_HEIGHT, left: 0, right: 0, paddingLeft: 6 + row.depth * 14 }}
                 className={`flex cursor-default select-none items-center gap-1.5 whitespace-nowrap pr-2 text-[13px] ${
                   isSel ? "bg-accent/20 text-ink" : "hover:bg-line/50"
-                } ${row.id === focusedId ? "outline outline-1 -outline-offset-1 outline-accent/50" : ""}`}
+                } ${row.id === focusedId ? "outline outline-2 -outline-offset-2 outline-accent" : ""}`}
               >
                 <span className="flex w-3 shrink-0 justify-center text-muted">
                   {row.hasChildren && <ChevronRight size={12} className={`transition-transform ${row.expanded ? "rotate-90" : ""}`} />}
@@ -418,7 +418,7 @@ export default function PackageBrowser() {
         <p>No packages folder configured. Add an instance to begin.</p>
         <button
           onClick={() => dialogStore.open("instances", { add: true })}
-          className="flex items-center gap-1.5 rounded border border-accent/60 bg-accent/20 px-3 py-1.5 text-xs text-ink hover:bg-accent/30"
+          className="flex items-center gap-1.5 rounded border border-accent/60 bg-accent/20 px-3 py-1.5 text-xs text-ink hover:bg-accent/25"
         >
           <Plus size={13} /> Add instance…
         </button>
@@ -437,7 +437,7 @@ export default function PackageBrowser() {
             if (e.target.value === ADD_INSTANCE) dialogStore.open("instances", { add: true });
             else selectionStore.setInstance(e.target.value);
           }}
-          className="w-full rounded border border-line bg-surface px-1.5 py-1 text-sm focus:border-accent focus:outline-none"
+          className="w-full rounded border border-control bg-surface px-1.5 py-1 text-sm focus:border-accent focus:outline-none"
         >
           {list.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
           <option value={ADD_INSTANCE}>Add instance…</option>
