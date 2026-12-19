@@ -72,3 +72,35 @@ test("Save diagnostics shows the structure-only JSON", async () => {
   expect((box as HTMLTextAreaElement).value).toContain('"folder_survey"');
   expect(screen.getByText(/no file names, asset names or file contents/)).toBeInTheDocument();
 });
+
+test("Parallel packages defaults to 4 (not sent), is validated 1-16 and is saved when changed", async () => {
+  const calls = stubFetch(() => instance);
+  const done = vi.fn();
+  renderWithClient(<InstanceForm onDone={done} onCancel={() => {}} />);
+  const field = screen.getByLabelText("Parallel packages") as HTMLInputElement;
+  expect(field.value).toBe("4");
+  expect(screen.getByText(/antivirus makes scanning unstable/)).toBeInTheDocument();
+  fill("Name", "DEV");
+  fill("Packages folder", "/data/Packages");
+  for (const bad of ["0", "17", "2.5", "abc", ""]) {
+    fill("Parallel packages", bad);
+    fireEvent.click(screen.getByRole("button", { name: "Add instance" }));
+    expect(screen.getByText("Enter a whole number from 1 to 16")).toBeInTheDocument();
+  }
+  expect(calls).toHaveLength(0);
+  fill("Parallel packages", "8");
+  fireEvent.click(screen.getByRole("button", { name: "Add instance" }));
+  await waitFor(() => expect(done).toHaveBeenCalled());
+  expect(calls[0].body).toEqual({ name: "DEV", scan_config: { source: "folder", folder_path: "/data/Packages", concurrency: 8 } });
+});
+
+test("an old instance without a stored value shows 4; a stored 1 is kept", () => {
+  stubFetch(() => ({}));
+  const { unmount } = renderWithClient(<InstanceForm instance={instance} onDone={() => {}} onCancel={() => {}} />);
+  expect((screen.getByLabelText("Parallel packages") as HTMLInputElement).value).toBe("4");
+  unmount();
+  renderWithClient(
+    <InstanceForm instance={{ ...instance, scan_config: { ...instance.scan_config, concurrency: 1 } }} onDone={() => {}} onCancel={() => {}} />,
+  );
+  expect((screen.getByLabelText("Parallel packages") as HTMLInputElement).value).toBe("1");
+});

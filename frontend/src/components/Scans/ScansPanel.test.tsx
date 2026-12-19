@@ -148,3 +148,23 @@ test("Re-scan code only with the Package type scans just the chosen package", as
   fireEvent.click(screen.getByRole("button", { name: /Re-scan code only/ }));
   await waitFor(() => expect(posted(calls)).toEqual({ instance_id: "i1", kind: "code", package: "PkgB" }));
 });
+
+test("a finished scan shows a compact timing line", async () => {
+  const done: ScanOut = {
+    ...base, status: "succeeded", complete: true, ended_at: "2026-01-01T00:01:00Z", duration_s: 60,
+    progress: {
+      phase: "done", packages_total: 4, packages_done: 4, current_package: null, concurrency: 4,
+      timing: { listing_s: 0.2, read_parse_s: 12.4, read_parse_wall_s: 4.1, persist_s: 8, dependencies_s: 3, removal_s: 0.1, files_opened: 120000, bytes_read: 63000000 },
+    },
+  };
+  stubFetch((r) => {
+    if (r.path === "/api/instances") return [instance];
+    if (r.path.startsWith("/api/scans?")) return { items: [done], total: 1, limit: 25, offset: 0 };
+    if (r.path.startsWith("/api/scans/s1")) return done;
+    return {};
+  });
+  renderWithClient(<ScansPanel initialInstanceId="i1" onClose={() => {}} />);
+  const line = await screen.findByTestId("scan-timing");
+  expect(line).toHaveTextContent("Timing: listing 0.2 s, read 12 s (4.1 s elapsed), save 8.0 s, dependencies 3.0 s, removal 0.1 s");
+  expect(line).toHaveTextContent("120,000 files, 60.1 MB read · 4 in parallel");
+});

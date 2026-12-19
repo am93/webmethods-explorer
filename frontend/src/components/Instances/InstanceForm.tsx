@@ -6,7 +6,7 @@ import { useSaveInstance, useTestInstance } from "../../hooks/useInstances";
 import { Field, btn, btnPrimary, input } from "./Modal";
 import DiagnosticsPanel from "./DiagnosticsPanel";
 import { TestResultView } from "./TestResultView";
-import { draftFromInstance, emptyDraft, toPayload, validateDraft, type DraftErrors, type InstanceDraft } from "./validation";
+import { MAX_CONCURRENCY, MIN_CONCURRENCY, draftFromInstance, emptyDraft, toPayload, validateDraft, type DraftErrors, type InstanceDraft } from "./validation";
 
 export default function InstanceForm({ instance, onDone, onCancel }: { instance?: InstanceOut; onDone: (saved: InstanceOut) => void; onCancel: () => void }) {
   const editing = !!instance;
@@ -55,6 +55,18 @@ export default function InstanceForm({ instance, onDone, onCancel }: { instance?
           <input className={`${input} font-mono`} value={draft.packagesExclude} onChange={(e) => set("packagesExclude", e.target.value)} />
         </Field>
       </div>
+
+      <Field
+        label="Parallel packages"
+        error={errors.concurrency}
+        hint="How many packages are read at the same time (1-16, default 4). More is faster on SSDs and network drives with many small files, but uses more disk and CPU. Use 1 if the disk is slow or antivirus makes scanning unstable."
+      >
+        <input
+          type="number" inputMode="numeric" min={MIN_CONCURRENCY} max={MAX_CONCURRENCY} step={1}
+          className={`${input} w-24 font-mono`} value={draft.concurrency}
+          onChange={(e) => set("concurrency", e.target.value)}
+        />
+      </Field>
 
       <label className="flex items-start gap-2 text-xs">
         <input type="checkbox" className="mt-0.5" checked={draft.analyzeCode} onChange={(e) => set("analyzeCode", e.target.checked)} />
