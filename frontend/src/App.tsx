@@ -82,7 +82,7 @@ function GraphPane() {
           <Eraser size={12} aria-hidden /> Clear graph
         </button>
         {seeds.view === "package" && seeds.tickets.length > 0 && (
-          <span className="ml-1 flex shrink-0 gap-1" aria-label="Ticket seeds">
+          <span className="ml-1 flex shrink-0 gap-1" role="group" aria-label="Ticket seeds">
             {seeds.tickets.map((t) => (
               <span key={t} title={`Every package with ${t}; only its entities with ${t} count as references`} className="rounded bg-line px-1.5 font-mono text-[11px] text-ink">
                 Ticket {t}

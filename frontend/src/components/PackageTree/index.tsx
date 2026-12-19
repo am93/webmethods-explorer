@@ -413,7 +413,7 @@ export default function PackageBrowser() {
   const [search, setSearch] = useState<SearchState>(emptySearch);
   const list = instances.data;
   const debouncedSearch = useDebouncedValue(search);
-  const ticket = useDebouncedValue(useSelection((s) => s.ticketFilter)).trim();
+  const ticket = useDebouncedValue(useSelection((s) => s.ticketFilter)).trim().toUpperCase();
   const searching = search.q.length > 0;
   const instanceId = storeInstance && list?.some((i) => i.id === storeInstance) ? storeInstance : (list?.[0]?.id ?? null);
 

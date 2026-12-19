@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { selectionStore } from "../../stores/selectionStore";
 import PackageBrowser from "./index";
+import { mockInventoryApi } from "./mockInventory";
 
 function renderBrowser() {
   return render(
@@ -166,4 +167,15 @@ test("a whitespace-only ticket is no filter", async () => {
   await new Promise((r) => setTimeout(r, 350));
   expect(screen.getByText("4 packages")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Add all packages with this ticket to graph" })).toBeNull();
+});
+
+test("the ticket is trimmed and upper-cased before it is sent, so it shares the graph pane's cache entry", async () => {
+  const spy = vi.spyOn(mockInventoryApi, "listPackages");
+  renderBrowser();
+  await screen.findByRole("treeitem", { name: /OrderPkg/ });
+  fireEvent.change(screen.getByLabelText("Ticket"), { target: { value: " xyz-1234 " } });
+  await screen.findByText("2 packages with XYZ-1234");
+  expect(spy.mock.calls.some((c) => c[1] === "XYZ-1234")).toBe(true);
+  expect(spy.mock.calls.some((c) => c[1] === "xyz-1234")).toBe(false);
+  spy.mockRestore();
 });

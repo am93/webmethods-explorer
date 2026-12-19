@@ -44,6 +44,29 @@ saving, dependency refresh, code search, removal marking, files opened and bytes
 | `*.bak`, other files | | ignored |
 Qualified name: `ns/acm/api/pub/apiTemplate` -> `acm.api.pub:apiTemplate`.
 
+## Change tickets
+Many teams note each change in the flow's comment (`node_comment` in `node.ndf`). The scanner reads **change lines** of the form
+
+    2026-12-07: jdoe: XYZ-1234: SME - description
+
+i.e. `date: user: TICKET: description`. This is **the team's own convention, not an Integration Server file format**:
+the server does not produce or validate it, and lines that do not match are simply ignored (the rest of the comment is
+untouched). Per asset the app stores the **latest date** found and **all ticket numbers** (upper-cased, so `xyz-1234`
+and `XYZ-1234` are the same ticket).
+
+* **Details**: the asset detail panel shows *Last change* and the ticket chips.
+* **Ticket filter** (left panel): type a whole ticket name (case-insensitive, no partial match, e.g. `XYZ-1234`). The
+  package list then shows only packages that have at least one asset with that ticket, expanding a package shows only
+  those assets (and the folders leading to them), and search results are restricted the same way. The API takes
+  `?ticket=` on `packages`, `packages/{name}/tree`, `assets` and `search`.
+* **Graph**: with a ticket filter set, *Add all packages with this ticket to graph* adds every such package as a
+  package-level seed (`ticket:<T>`). Only the assets carrying that ticket count as references of those packages, so
+  the graph shows how the change's entities depend on each other and on others, not the whole packages.
+* **Existing data**: assets stored before this feature are filled by migration 0005 from the comment already stored in
+  their `raw` data, so no rescan is needed. A rescan replaces an asset's tickets and date with what its comment says now.
+* **Known limits**: package coverage numbers stay package-wide; *expand outgoing/incoming* on a ticket package is looked
+  up without the ticket (it uses the whole package).
+
 ## Honest limits
 * Dependencies are **static** (read from files, confidence `static`), not server-reported. References to assets that are
   not in the folder (e.g. `pub.*` built-ins from WmPublic) are shown as **unresolved**, not dropped.
