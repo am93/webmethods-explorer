@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import os
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -343,12 +343,19 @@ def _attach(e: EntityChange, rows: list[ScanAsset]) -> EntityChange:
     )
 
 
-def resolve(mapped: MappedChanges, index: ScanIndex, single_package: str | None = None) -> MappedChanges:
+def resolve(
+    mapped: MappedChanges,
+    index: ScanIndex,
+    single_package: str | None = None,
+    is_asset_file: Callable[[str], bool] | None = None,
+) -> MappedChanges:
     """Attach the last scan's assets, attribute Java sources and stray files, drop non-package folders.
 
     * An entity found in the scan gets its asset ids / type / ``in_scan``. One not found is kept (as a ghost)
-      only when its ``node.ndf`` is in the change set; otherwise its files go to the nearest ancestor asset
-      directory (changed or scanned), or become package-level changes.
+      when its ``node.ndf`` is in the change set, or when ``is_asset_file(<dir>/node.ndf)`` says git has that
+      file (path relative to the scanned folder, as spelled in git; typically "exists in the ``to`` or the
+      base tree", see ``GitRepository.has_file``). Otherwise its files go to the nearest ancestor asset
+      directory (changed, scanned or with a ``node.ndf`` in git), or become package-level changes.
     * Java sources go to the class's services (``class_owners``), else become package-level changes.
     * In multi-package mode a top-level folder the scan does not know and whose changes touch neither its
       ``manifest.v3`` nor ``ns`` is not a package: its paths go to ``outside``.
@@ -385,16 +392,23 @@ def resolve(mapped: MappedChanges, index: ScanIndex, single_package: str | None 
             continue
         _merge(entities, e)
 
-    for e in pending:  # a directory that is not an asset: nearest ancestor asset, else package-level
+    for e in pending:  # unknown asset: node.ndf in git, else nearest ancestor asset, else package-level
+        # directory of the asset as spelled in git (tree lookups are case-sensitive)
+        git_dir = split_path(e.paths[0])[:-1]
         target = None
-        for k in range(len(e.ns_parts) - 1, 0, -1):
+        for k in range(len(e.ns_parts), 0, -1):
             qn = asset_qualified_name(e.ns_parts[:k])
-            if (e.package, qn) in entities:
-                target = entities[(e.package, qn)]
-                break
-            rows = index.lookup(e.package, qn)
-            if rows:
-                target = _attach(EntityChange(e.package, qn, MODIFIED, (), e.ns_parts[:k]), rows)
+            if k < len(e.ns_parts):
+                if (e.package, qn) in entities:
+                    target = entities[(e.package, qn)]
+                    break
+                rows = index.lookup(e.package, qn)
+                if rows:
+                    target = _attach(EntityChange(e.package, qn, MODIFIED, (), e.ns_parts[:k]), rows)
+                    break
+            node = "/".join(git_dir[: len(git_dir) - (len(e.ns_parts) - k)] + (NODE_FILE,))
+            if is_asset_file is not None and is_asset_file(node):
+                target = EntityChange(e.package, qn, MODIFIED, (), e.ns_parts[:k])
                 break
         if target is None:
             pkg_paths[e.package].extend(e.paths)

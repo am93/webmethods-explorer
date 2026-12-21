@@ -389,6 +389,30 @@ class GitRepository:
             tree_id = sha
         return tree_id
 
+    def has_file(self, commit_sha: str, path: str) -> bool:
+        """Whether ``path`` (relative to the scanned folder, POSIX, exact case) is a file in ``commit_sha``.
+
+        False for a missing folder/file, a directory, an unknown commit or unavailable objects (never raises
+        for those). Used to tell an asset directory (holds ``node.ndf``) from a plain folder.
+        """
+        if not isinstance(commit_sha, str) or not _FULL_SHA.match(commit_sha):
+            return False
+        try:
+            tree_id = self._prefix_tree(commit_sha)
+            names = [n.encode("utf-8", "surrogateescape") for n in path.split("/") if n]
+            if tree_id is None or not names:
+                return False
+            for i, name in enumerate(names):
+                tree = self._obj(tree_id)
+                if not isinstance(tree, Tree) or name not in tree:
+                    return False
+                mode, tree_id = tree[name]
+                if stat.S_ISDIR(mode) != (i < len(names) - 1):
+                    return False
+            return stat.S_ISREG(mode)
+        except (BadRevision, ValueError, *_CORRUPT):
+            return False
+
     def status(self) -> RepoStatus:
         head, branch, detached = self._head()
         prefix = self.prefix

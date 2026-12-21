@@ -324,3 +324,45 @@ def test_end_to_end_with_git_reader(tmp_path: Path):
     assert e[("PkgB", "b:s")].state == A and not e[("PkgB", "b:s")].in_scan
     assert pkgs(mc)["PkgB"].state == A and pkgs(mc)["PkgA"].state == M
     assert mc.ignored == ("PkgA/ns/a/keep/node.ndf.bak",) and mc.outside == ()
+
+
+def test_resolve_ghost_via_git_node_file():
+    seen: list[str] = []
+
+    def in_git(path: str) -> bool:
+        seen.append(path)
+        return path in {"P/ns/a/Gone/node.ndf", "P/ns/a/parent/node.ndf"}
+
+    mc = m.resolve(m.map_changes([
+        fc("P/ns/a/Gone/flow.xml"),  # asset not in the scan, but its node.ndf is in git: ghost
+        fc("P/ns/a/folder/readme.txt"),  # plain folder: package-level
+        fc("P/ns/a/parent/sub/x.txt"),  # sub is no asset, parent (in git only) is
+    ]), m.ScanIndex({"P": False}, []), is_asset_file=in_git)
+    e = ents(mc)
+    assert set(e) == {("P", "a:Gone"), ("P", "a:parent")}
+    assert e[("P", "a:Gone")].state == M and not e[("P", "a:Gone")].in_scan
+    assert e[("P", "a:parent")].paths == ("P/ns/a/parent/sub/x.txt",)
+    assert pkgs(mc)["P"].paths == ("P/ns/a/folder/readme.txt",)
+    assert "P/ns/a/parent/sub/node.ndf" in seen  # deepest directory first
+
+
+def test_git_flow_only_change_of_unscanned_asset_is_a_ghost(tmp_path: Path):
+    b = RepoBuilder(tmp_path / "repo")
+    b.commit("c1", {"PkgA/manifest.v3": b"<m/>", "PkgA/ns/a/svc/node.ndf": b"<n/>",
+                    "PkgA/ns/a/svc/flow.xml": b"1", "PkgA/ns/a/readme.txt": b"r"}, t=1000)
+    b.commit("c2", {"PkgA/ns/a/svc/flow.xml": b"2", "PkgA/ns/a/readme.txt": b"r2"}, t=1100)
+    b.close()
+    with gv.open_repository(tmp_path / "repo") as r:
+        cs = r.changed_paths(None, b.shas["c2"])
+        assert r.has_file(b.shas["c2"], "PkgA/ns/a/svc/node.ndf")
+        assert not r.has_file(b.shas["c2"], "PkgA/ns/a/svc")  # a directory
+        assert not r.has_file(b.shas["c2"], "pkga/ns/a/svc/node.ndf")  # exact case
+        assert not r.has_file("0" * 40, "PkgA/manifest.v3")
+        assert not r.has_file("zz", "PkgA/manifest.v3")
+
+        def in_git(path: str) -> bool:
+            return any(r.has_file(c, path) for c in (cs.to_sha, cs.from_sha) if c is not None)
+
+        mc = m.resolve(m.map_changes(cs), m.ScanIndex({"PkgA": False}, []), is_asset_file=in_git)
+    assert set(ents(mc)) == {("PkgA", "a:svc")} and not mc.entities[0].in_scan
+    assert pkgs(mc)["PkgA"].paths == ("PkgA/ns/a/readme.txt",)
