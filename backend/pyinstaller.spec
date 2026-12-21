@@ -71,7 +71,8 @@ datas += collect_data_files("alembic")  # script templates etc.
 
 # Licence texts of bundled packages whose licence asks for the text to be shipped with the binary
 # (dulwich: Apache-2.0, used under Apache-2.0 of its dual licence; urllib3: MIT). They are taken from the
-# installed wheels' ``*.dist-info/licenses/`` and land in ``_internal/third_party_licenses/<package>/``.
+# installed wheels' ``*.dist-info/licenses/`` (or LICEN*/COPYING* at the dist-info root) and land in
+# ``_internal/third_party_licenses/<package>/``.
 THIRD_PARTY_LICENSES = ("dulwich", "urllib3")
 
 
@@ -79,7 +80,17 @@ def _license_files(dist_name):
     import importlib.metadata
 
     dist = importlib.metadata.distribution(dist_name)
-    found = [dist.locate_file(f) for f in dist.files or () if "licenses/" in str(f).replace("\\", "/")]
+    found = []
+    for f in dist.files or ():
+        parts = str(f).replace("\\", "/").split("/")
+        in_licenses = len(parts) > 2 and parts[0].endswith(".dist-info") and parts[1] == "licenses"
+        at_root = (
+            len(parts) == 2
+            and parts[0].endswith(".dist-info")
+            and parts[1].upper().startswith(("LICEN", "COPYING"))
+        )
+        if in_licenses or at_root:
+            found.append(dist.locate_file(f))
     if not found:
         raise SystemExit(f"No licence file found in the installed {dist_name} distribution")
     return [(str(f), f"third_party_licenses/{dist_name}") for f in found]

@@ -1,7 +1,7 @@
 /** "Changes" view (git) types - field for field the pydantic models of backend/app/api/git_schemas.py. */
 
-/** Codes: shallow, partial, no_commits, folder_not_in_head, history_truncated, missing_objects, shallow_boundary,
- * too_many_changes, too_many_entities, too_many_edges, range_not_linear, no_scan, scan_may_be_stale, and on status
+/** Codes: shallow, partial, no_commits, head_unreadable, folder_not_in_head, history_truncated, missing_objects,
+ * shallow_boundary, too_many_changes, too_many_entities, too_many_edges, range_not_linear, no_scan, scan_may_be_stale, and on status
  * also not_a_repo, unsupported_repo, not_folder_instance. */
 export interface GitWarning {
   code: string;

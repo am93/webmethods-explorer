@@ -122,7 +122,7 @@ Errors: not a folder instance / folder not in a git repo / unsupported repo / mi
 malformed or ambiguous revision, a range end not on the current branch, a bad cursor -> `422` (FastAPI's own query
 validation is `422` too). `detail` is always a plain string. Incomplete diffs (shallow boundary, objects missing
 inside the diff) answer `200` with `complete:false` and a warning.
-`GitWarning {code, message}` codes: `shallow`, `partial`, `no_commits`, `folder_not_in_head`, `history_truncated`,
+`GitWarning {code, message}` codes: `shallow`, `partial`, `no_commits`, `head_unreadable`, `folder_not_in_head`, `history_truncated`,
 `missing_objects`, `shallow_boundary`, `too_many_changes`, `too_many_entities`, `too_many_edges`, `range_not_linear`,
 `no_scan`, `scan_may_be_stale` (HEAD's committer time is after the last scan ended), and on status the error codes.
 - `GET /status` -> `{is_repo, error:"not_folder_instance"|"not_a_repo"|"unsupported_repo"|null, message|null, prefix,
@@ -131,8 +131,8 @@ inside the diff) answer `200` with `complete:false` and a warning.
 - `GET /commits?limit=200(1..1000)&offset=0&after=<sha>&q=&author=&since=&until=` -> `{items:[{sha, short, subject,
   body_first_line, author, date, parents:[sha], is_merge, touches_folder|null, shallow}], total, offset, limit,
   has_more, truncated, warnings}`. Every commit reachable from HEAD (merges included, other branches ignored),
-  newest committer date first, never a parent before its child (topological). `q` = message substring or sha
-  prefix (case-insensitive), `author` = name/e-mail substring, `since/until` = author date bounds; `after` = cursor.
+  newest committer date first, never a parent before its child (topological). `q` = substring of the subject or the first
+  body line (not the rest of the message) or a sha prefix (case-insensitive), `author` = name/e-mail substring, `since/until` = author date bounds; `after` = cursor.
   History is walked up to 50,000 commits (`truncated`).
 - `GET /changes?to=<rev>[&from=<rev>]` (rev = `HEAD`, a full sha or a unique abbreviated sha, max 80 chars):
   `to` alone = that commit vs its first parent (a merge shows what it brought in; a root commit vs the empty tree).

@@ -17,7 +17,8 @@ shown; other branches are ignored.
 
 1. Switch to **Changes** with the toggle in the header (the other views keep their state while hidden).
 2. The **commit list** (left) is a git-tree style history of the current branch, newest first, with the message,
-   author and date of each commit. Merges are shown with their lanes. Filter by message/sha or by author; *Load more*
+   author and date of each commit. Merges are shown with their lanes. Filter by subject or first body line, sha, or
+   author; *Load more*
    fetches older commits.
    - **Click** a commit: that commit alone, compared with its first parent (a merge shows what it brought in; a root
      commit is compared with the empty tree).
