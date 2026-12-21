@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
-import type { GraphNode } from "../api/graphTypes";
+import type { GraphEdge, GraphNode, RelatedExpansion } from "../api/graphTypes";
 import { useGraph } from "./useGraph";
 
 vi.mock("../components/DependencyGraph/layout", () => ({ layoutGraph: async () => ({}) }));
@@ -41,4 +41,70 @@ test("expand outgoing on a package that is also a plain seed uses the whole pack
 
 test("expand outgoing on a package that is no reference uses the package itself", async () => {
   expect(await lookupSeeds(["ticket:XYZ-1234"], ["Beta"])).toEqual(["Acme"]);
+});
+
+describe("'>' on reference packages added through a ticket seed", () => {
+  const box = (n: string): GraphNode => ({ id: `pkg:${n}`, kind: "package", label: n, package: n, expandable: true, expanded: false });
+  const pe = (s: string, t: string): GraphEdge => ({
+    id: `pkg:${s}->pkg:${t}:references`, source: `pkg:${s}`, target: `pkg:${t}`, relationship_type: "references",
+    confidence: "static", resolution_status: "resolved", discovery_methods: [], count: 1, has_error: false,
+  });
+  // PkgA, PkgB, PkgC share ticket XYZ-1234 and call each other; Lib is a plain dependency of PkgA.
+  const pkgEdges = [pe("PkgA", "PkgB"), pe("PkgA", "PkgC"), pe("PkgB", "PkgC"), pe("PkgA", "Lib")];
+  const names = ["PkgA", "PkgB", "PkgC", "Lib"];
+
+  async function setup() {
+    vi.stubGlobal("fetch", vi.fn(async (_u: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { expand_related: RelatedExpansion[] };
+      // Like the backend: every anchor and package of an expansion comes back marked related_open.
+      const open = new Set(body.expand_related.flatMap((e) => [e.anchor, e.package]));
+      const nodes = names.map((n) => ({ ...box(n), related_open: open.has(n) }));
+      return new Response(JSON.stringify({ nodes, edges: pkgEdges, truncated: false, stats: { nodes: 4, edges: 4, unresolved: 0 } }));
+    }));
+    const hook = renderHook(() =>
+      useGraph({ instanceId: "i1", selection: ["ticket:XYZ-1234"], mock: false, extraReferences: ["PkgA", "PkgB", "PkgC"] }));
+    await waitFor(() => expect(Object.keys(hook.result.current.state.nodes).length).toBe(4));
+    return hook.result;
+  }
+  type R = Awaited<ReturnType<typeof setup>>;
+  const openSet = (r: R) => Object.values(r.current.state.nodes).filter((n) => n.related_open).map((n) => n.package).sort();
+  const click = async (r: R, n: string) => {
+    act(() => r.current.toggleRelated(r.current.state.nodes[`pkg:${n}`]));
+    await waitFor(() => expect(r.current.loading).toBe(false));
+  };
+
+  test("clicking one reference opens only it; clicking again closes it; another reference opens alone", async () => {
+    const r = await setup();
+    await click(r, "PkgA");
+    expect(openSet(r)).toEqual(["PkgA"]);
+    expect(r.current.state.related).toContainEqual({ anchor: "PkgA", package: "Lib", direction: "outgoing" }); // Lib drawn, not open
+    await click(r, "PkgA");
+    expect(r.current.state.related).toEqual([]);
+    expect(openSet(r)).toEqual([]);
+    await click(r, "PkgB");
+    expect(openSet(r)).toEqual(["PkgB"]);
+  });
+
+  test("closing one open reference keeps another open reference and its entries", async () => {
+    const r = await setup();
+    await click(r, "PkgA");
+    await click(r, "PkgB");
+    expect(openSet(r)).toEqual(["PkgA", "PkgB"]);
+    const pkgB = r.current.state.related.filter((e) => e.package === "PkgB");
+    expect(pkgB).toContainEqual({ anchor: "PkgA", package: "PkgB", direction: "outgoing" });
+    await click(r, "PkgA");
+    expect(openSet(r)).toEqual(["PkgB"]);
+    expect(r.current.state.related).toEqual(pkgB);
+  });
+
+  test("opening and closing a counterpart package leaves the reference package open", async () => {
+    const r = await setup();
+    await click(r, "PkgA");
+    const before = r.current.state.related;
+    await click(r, "Lib");
+    expect(openSet(r)).toEqual(["Lib", "PkgA"]);
+    await click(r, "Lib");
+    expect(openSet(r)).toEqual(["PkgA"]);
+    expect(r.current.state.related).toEqual(before);
+  });
 });

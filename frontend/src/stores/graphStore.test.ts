@@ -91,6 +91,44 @@ describe("related-entity expansion (reference packages)", () => {
     expect(relatedEntriesForToggle(far, "Far", ["Ref"])).toEqual([{ anchor: "Dep", package: "Far", direction: "outgoing" }]);
   });
 
+  it("'>' on one of several references never opens another reference (its own entities toward it show instead)", async () => {
+    const { relatedEntriesForToggle } = await import("./graphStore");
+    // PkgA -> PkgB, PkgA -> PkgC, PkgB -> PkgC (all three share ticket XYZ-1234), PkgA -> Lib (no reference)
+    const t = [pe("PkgA", "PkgB"), pe("PkgA", "PkgC"), pe("PkgB", "PkgC"), pe("PkgA", "Lib")];
+    const refs = ["PkgA", "PkgB", "PkgC"];
+    expect(relatedEntriesForToggle(t, "PkgA", refs).map((e) => `${e.anchor}>${e.package}:${e.direction}`).sort())
+      .toEqual(["PkgA>Lib:outgoing", "PkgB>PkgA:incoming", "PkgC>PkgA:incoming"]);
+    expect(relatedEntriesForToggle(t, "PkgB", refs).map((e) => `${e.anchor}>${e.package}:${e.direction}`).sort())
+      .toEqual(["PkgA>PkgB:outgoing", "PkgC>PkgB:incoming"]);
+  });
+
+  it("only the packages the user opened read related-open, not anchors or counterparts of another package's '>'", () => {
+    const box = (n: string) => ({ id: `pkg:${n}`, kind: "package" as const, label: n, package: n, expandable: true, expanded: false, related_open: true });
+    const res = { nodes: ["PkgA", "PkgB", "PkgC", "Lib"].map(box), edges: [], truncated: false, stats: { nodes: 4, edges: 0, unresolved: 0 } };
+    const open = (st: typeof s) => Object.values(st.nodes).filter((n) => n.related_open).map((n) => n.package).sort();
+    const aToLib = { anchor: "PkgA", package: "Lib", direction: "outgoing" as const };
+    let s = graphReducer(initialGraphState, { type: "addRelated", origin: "PkgA",
+      entries: [{ anchor: "PkgB", package: "PkgA", direction: "incoming" }, aToLib] });
+    s = graphReducer(s, { type: "replace", response: res }); // the backend marks every anchor and package open
+    expect(open(s)).toEqual(["PkgA"]);
+    // Lib's own '>' adds nothing new but makes Lib an owner; closing it again keeps PkgA's entry
+    s = graphReducer(s, { type: "addRelated", origin: "Lib", entries: [aToLib] });
+    expect(open(s)).toEqual(["Lib", "PkgA"]);
+    s = graphReducer(s, { type: "closeRelated", name: "Lib" });
+    expect(open(s)).toEqual(["PkgA"]);
+    expect(s.related).toContainEqual(aToLib);
+    // "Expand outgoing" on PkgC: PkgC and the package it draws read open
+    s = graphReducer(s, { type: "addRelated", origin: "PkgC", menu: true, entries: [{ anchor: "PkgC", package: "PkgB", direction: "outgoing" }] });
+    expect(open(s)).toEqual(["PkgA", "PkgB", "PkgC"]);
+    s = graphReducer(s, { type: "closeRelated", name: "PkgC" });
+    expect(s.opened).toEqual([]);
+    expect(open(s)).toEqual(["PkgA"]);
+    s = graphReducer(s, { type: "closeRelated", name: "PkgA" });
+    expect(s.related).toEqual([]);
+    expect(s.owners).toEqual({});
+    expect(open(s)).toEqual([]);
+  });
+
   it("reducer adds without duplicates, drops by predicate, and the request carries expand_related", () => {
     const e = { anchor: "Ref", package: "Dep", direction: "outgoing" as const };
     let s = graphReducer(initialGraphState, { type: "addRelated", entries: [e] });

@@ -10,6 +10,10 @@ export interface GraphState {
   edges: Record<string, GraphEdge>;
   expandedPackages: string[];
   related: RelatedExpansion[];
+  /** Who opened each `related` entry (by `relatedKey`): the packages whose ">" or "Expand outgoing/incoming" added it. */
+  owners: Record<string, string[]>;
+  /** Packages opened through "Expand outgoing/incoming": the packages their entries draw read open as well. */
+  opened: string[];
   truncated: boolean;
   direction: GraphDirection;
   depth: number;
@@ -17,7 +21,7 @@ export interface GraphState {
 }
 
 export const initialGraphState: GraphState = {
-  nodes: {}, edges: {}, expandedPackages: [], related: [], truncated: false,
+  nodes: {}, edges: {}, expandedPackages: [], related: [], owners: {}, opened: [], truncated: false,
   direction: "both", depth: 1, filters: {},
 };
 
@@ -27,8 +31,9 @@ export type GraphAction =
   | { type: "expandPackage"; name: string }
   | { type: "collapsePackage"; name: string }
   | { type: "setExpanded"; names: string[] }
-  | { type: "addRelated"; entries: RelatedExpansion[] }
+  | { type: "addRelated"; entries: RelatedExpansion[]; origin?: string; menu?: boolean }
   | { type: "dropRelated"; drop: (e: RelatedExpansion) => boolean }
+  | { type: "closeRelated"; name: string }
   | { type: "setDirection"; direction: GraphDirection }
   | { type: "setDepth"; depth: number }
   | { type: "setFilters"; filters: GraphFilters }
@@ -49,7 +54,39 @@ export function mergeGraph(state: GraphState, res: GraphResponse): GraphState {
     const n = nodes[id];
     if (n.kind === "package" && exp.has(pkgName(n)) && !n.expanded) nodes[id] = { ...n, expanded: true };
   }
-  return { ...state, nodes, edges, truncated: res.truncated };
+  return withRelatedOpen({ ...state, nodes, edges, truncated: res.truncated });
+}
+
+/**
+ * A package reads as related-open when the user opened it: it owns an entry (its ">" or "Expand outgoing/incoming"),
+ * or its entities are drawn by an "Expand outgoing/incoming" (or by an entry nobody owns). A package whose entities
+ * are only drawn as the counterpart of another package's ">" does not read open, and neither does a mere anchor (the
+ * backend marks every anchor and package open, which made all reference packages read open after one click).
+ */
+function withRelatedOpen(state: GraphState): GraphState {
+  const open = new Set<string>(state.opened);
+  for (const e of state.related) {
+    const own = state.owners[relatedKey(e)] ?? [];
+    own.forEach((p) => open.add(p));
+    if (!own.length || own.some((p) => state.opened.includes(p))) open.add(e.package);
+  }
+  let nodes = state.nodes;
+  for (const [id, n] of Object.entries(state.nodes)) {
+    if (n.kind !== "package" || !!n.related_open === open.has(pkgName(n))) continue;
+    if (nodes === state.nodes) nodes = { ...state.nodes };
+    nodes[id] = { ...n, related_open: open.has(pkgName(n)) };
+  }
+  return nodes === state.nodes ? state : { ...state, nodes };
+}
+
+/** Keep only `next` of the related entries (and their owners); `close` leaves the opened list as well. */
+function keepRelated(state: GraphState, next: RelatedExpansion[], owners: Record<string, string[]>, close?: string): GraphState {
+  const keys = new Set(next.map(relatedKey));
+  const kept: Record<string, string[]> = {};
+  for (const [k, o] of Object.entries(owners)) if (keys.has(k)) kept[k] = o;
+  const owning = new Set(Object.values(kept).flat());
+  const opened = state.opened.filter((p) => p !== close && owning.has(p));
+  return withRelatedOpen({ ...state, related: next, owners: kept, opened });
 }
 
 export function collapsePackage(state: GraphState, name: string): GraphState {
@@ -83,11 +120,40 @@ export function graphReducer(state: GraphState, a: GraphAction): GraphState {
     case "addRelated": {
       const have = new Set(state.related.map(relatedKey));
       const add = a.entries.filter((e) => !have.has(relatedKey(e)));
-      return add.length ? { ...state, related: [...state.related, ...add] } : state;
+      const owners = { ...state.owners };
+      let owned = false;
+      if (a.origin) {
+        for (const e of a.entries) {
+          const k = relatedKey(e);
+          if ((owners[k] ?? []).includes(a.origin)) continue;
+          owners[k] = [...(owners[k] ?? []), a.origin];
+          owned = true;
+        }
+      }
+      const opened = a.menu && a.origin && !state.opened.includes(a.origin) ? [...state.opened, a.origin] : state.opened;
+      if (!add.length && !owned && opened === state.opened) return state;
+      return withRelatedOpen({ ...state, related: [...state.related, ...add], owners: owned ? owners : state.owners, opened });
     }
-    case "dropRelated": {
-      const next = state.related.filter((e) => !a.drop(e));
-      return next.length === state.related.length ? state : { ...state, related: next };
+    case "dropRelated":
+      return keepRelated(state, state.related.filter((e) => !a.drop(e)), state.owners);
+    case "closeRelated": {
+      // The ">" on an open package: give up its ownership; entries nobody else owns go. A package that owns nothing
+      // (drawn by an "Expand outgoing/incoming" or by an unowned entry) closes the old way: everything naming it goes.
+      const name = a.name;
+      const ownsAny = Object.values(state.owners).some((o) => o.includes(name));
+      if (!ownsAny) {
+        return keepRelated(state, state.related.filter((e) => e.anchor !== name && e.package !== name), state.owners, name);
+      }
+      const owners: Record<string, string[]> = {};
+      const next = state.related.filter((e) => {
+        const k = relatedKey(e);
+        const own = state.owners[k] ?? [];
+        if (!own.includes(name)) { if (own.length) owners[k] = own; return true; }
+        const rest = own.filter((p) => p !== name);
+        if (rest.length) owners[k] = rest;
+        return rest.length > 0;
+      });
+      return keepRelated(state, next, owners, name);
     }
     case "setDirection":
       return { ...state, direction: a.direction };
@@ -155,11 +221,18 @@ export function relatedEntries(edges: GraphEdge[], anchor: string, direction: "o
 }
 
 /**
- * What the ">" button opens. A reference package opens the related entities of all its neighbours; any other
- * package opens its entities that relate to the reference packages (or, when none is adjacent, to its neighbours).
+ * What the ">" button opens. A reference package opens the related entities of its neighbours, except that another
+ * reference package is never opened: for it, the clicked package's own entities related to it are shown instead.
+ * Any other package opens its entities that relate to the reference packages (or, when none is adjacent, to its
+ * neighbours).
  */
 export function relatedEntriesForToggle(edges: GraphEdge[], name: string, references: string[]): RelatedExpansion[] {
-  if (references.includes(name)) return [...relatedEntries(edges, name, "outgoing"), ...relatedEntries(edges, name, "incoming")];
+  if (references.includes(name)) {
+    const flip = { outgoing: "incoming", incoming: "outgoing" } as const;
+    return (["outgoing", "incoming"] as const).flatMap((d) =>
+      relatedEntries(edges, name, d).map((e) =>
+        references.includes(e.package) ? { anchor: e.package, package: name, direction: flip[d] } : e));
+  }
   const me = `pkg:${name}`;
   const adjacent = new Set<string>();
   for (const e of edges) {

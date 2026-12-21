@@ -143,6 +143,21 @@ def test_expand_related_keeps_restriction(tw):
     assert edges(g)["pkg:A->" + aid(tw, "b:b1") + ":references"].count == 3
 
 
+
+def test_toggle_on_reference_never_draws_other_reference(tw):
+    """The chevron on reference A (references A and B): for reference neighbour B the entry is reversed (A's own
+    entities related to B); non-reference neighbour D keeps the usual entry (D's entities related to A)."""
+    rel = [RelatedExpansion(anchor="B", package="A", direction="incoming"),
+           RelatedExpansion(anchor="A", package="D", direction="incoming")]
+    g = build_graph(tw.s, pkg(seeds=["ticket:T1", "ticket:T2"], expand_related=rel))
+    assets = {n.id for n in g.nodes if n.kind == "asset"}
+    assert assets == {aid(tw, "a:a1"), aid(tw, "a:a3"), aid(tw, "d:d1")}  # A's ticketed entities; nothing of B
+    assert aid(tw, "a:a1") + "->pkg:B:references" in edges(g)
+    # a plain seed is not restricted
+    g = build_graph(tw.s, pkg(seeds=["A"], expand_related=rel[:1]))
+    assert {n.id for n in g.nodes if n.kind == "asset"} == {aid(tw, "a:a1"), aid(tw, "a:a2"), aid(tw, "a:a3")}
+
+
 def test_unknown_ticket_is_empty(tw):
     g = build_graph(tw.s, pkg(seeds=["ticket:NOPE-1"]))
     assert g.nodes == [] and g.edges == []

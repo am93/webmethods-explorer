@@ -123,7 +123,7 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
       }));
       const entries = relatedEntries([...Object.values(state.edges), ...found.edges], anchor, direction);
       if (!entries.length) setError(`No ${direction} dependencies of ${anchor} found.`);
-      else dispatch({ type: "addRelated", entries });
+      else dispatch({ type: "addRelated", entries, origin: anchor, menu: true });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -138,13 +138,13 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
     });
   }, []);
 
-  /** The ">" button. */
+  /** The ">" button. Only the clicked package opens or closes; entries other open packages own stay. */
   const toggleRelated = useCallback((node: GraphNode) => {
     const name = pkgName(node);
-    if (node.related_open) return collapseRelated(name);
+    if (node.related_open) return dispatch({ type: "closeRelated", name });
     const entries = relatedEntriesForToggle(Object.values(state.edges), name, references);
-    if (entries.length) dispatch({ type: "addRelated", entries });
-  }, [collapseRelated, references, state.edges]);
+    if (entries.length) dispatch({ type: "addRelated", entries, origin: name });
+  }, [references, state.edges]);
 
   return {
     sizesRef,
