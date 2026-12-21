@@ -30,13 +30,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 
 from dulwich.diff_tree import CHANGE_ADD, CHANGE_DELETE, CHANGE_MODIFY, tree_changes
-from dulwich.errors import NotGitRepository
+from dulwich.errors import ChecksumMismatch, NotGitRepository, ObjectFormatException
 from dulwich.objects import Commit, Tree
 from dulwich.repo import InvalidWorktreeConfiguration, Repo, UnsupportedExtension, UnsupportedVersion
 
 MAX_WALK = 50_000  # commits read from HEAD at most; older history is reported as truncated
 DEFAULT_LIMIT = 200
 MAX_LIMIT = 1000
+MAX_CHANGES = 20_000  # changed paths returned by one diff at most (ChangeSet.truncated when cut)
+EMPTY_TREE = "EMPTY"  # ``from_sha`` sentinel: compare with the empty tree (all of ``to_sha`` is added)
 _HISTORY_CACHE_SIZE = 4
 _MAX_MESSAGE = 4096  # bytes of each commit message kept for display/search
 
@@ -66,6 +68,16 @@ class UnsupportedRepository(GitViewError):
 
 class BadRevision(GitViewError):
     code = "bad_revision"
+
+
+class InvalidArgument(GitViewError):
+    code = "invalid_argument"
+
+
+class MissingObjects(GitViewError):
+    """An object needed for the answer is not in the local object store (partial clone, corruption)."""
+
+    code = "missing_objects"
 
 
 # --------------------------------------------------------------------------------------------- results
@@ -128,6 +140,7 @@ class ChangeSet:
     changes: tuple[FileChange, ...]
     complete: bool  # False when the diff could not be computed (shallow boundary, missing objects)
     warnings: tuple[GitWarning, ...] = ()
+    truncated: bool = False  # more than MAX_CHANGES paths changed; ``changes`` holds the first ones by path
 
 
 @dataclass(frozen=True)
@@ -142,8 +155,8 @@ class _Rec:
     message: str
 
 
-class _Missing(Exception):
-    """An object needed for the answer is not in the local object store (partial clone, corruption)."""
+_Missing = MissingObjects  # internal alias; a GitViewError, so it never escapes the API as anything else
+_CORRUPT = (KeyError, MissingObjects, ObjectFormatException, ChecksumMismatch)
 
 
 _STATUS = {CHANGE_ADD: "added", CHANGE_DELETE: "deleted", CHANGE_MODIFY: "modified"}
@@ -305,7 +318,7 @@ class GitRepository:
         try:
             return self._repo.object_store[key]
         except KeyError as exc:
-            raise _Missing(sha) from exc
+            raise _Missing("A git object is not available locally.") from exc
 
     @property
     def prefix(self) -> str:
@@ -329,7 +342,7 @@ class GitRepository:
             try:
                 c = self._obj(head)
                 tree_id = c.tree if isinstance(c, Commit) else None
-            except _Missing:
+            except _CORRUPT:
                 tree_id = None
         for i, name in enumerate(parts):
             if tree_id is None:
@@ -337,7 +350,7 @@ class GitRepository:
                 break
             try:
                 tree = self._obj(tree_id)
-            except _Missing:
+            except _CORRUPT:
                 resolved.extend(parts[i:])
                 break
             if not isinstance(tree, Tree):
@@ -433,7 +446,7 @@ class GitRepository:
         warnings: list[GitWarning] = []
         missing = False
         recs: dict[str, _Rec] = {}
-        heap: list[tuple[int, str, Commit]] = []
+        heap: list[tuple[int, str, _Rec]] = []
         seen: set[str] = set()
 
         def push(sha: str) -> None:
@@ -443,16 +456,14 @@ class GitRepository:
             seen.add(sha)
             try:
                 c = self._obj(sha)
-            except _Missing:
+                if isinstance(c, Commit):
+                    heapq.heappush(heap, (-c.commit_time, sha, _record(sha, c)))
+            except _CORRUPT:
                 missing = True
-                return
-            if isinstance(c, Commit):
-                heapq.heappush(heap, (-c.commit_time, sha, c))
 
         push(head)
         while heap and len(recs) < MAX_WALK:
-            _, sha, c = heapq.heappop(heap)
-            rec = _record(sha, c)
+            _, sha, rec = heapq.heappop(heap)
             recs[sha] = rec
             if sha in shallow:
                 continue
@@ -511,7 +522,7 @@ class GitRepository:
             if not rec.parents:
                 return mine is not None
             return mine != tree_of(rec.parents[0])
-        except (_Missing, BadRevision):
+        except (GitViewError, *_CORRUPT):
             return None
 
     def commits(
@@ -533,8 +544,8 @@ class GitRepository:
         author name or e-mail; ``since``/``until`` = inclusive bounds on the author date (naive = UTC).
         ``after`` = sha of the last commit already shown (cursor; overrides ``offset``).
         """
-        limit = max(1, min(int(limit), MAX_LIMIT))
-        offset = max(0, int(offset))
+        limit = max(1, min(_as_int(limit, "limit"), MAX_LIMIT))
+        offset = max(0, _as_int(offset, "offset"))
         head, _, _ = self._head()
         shallow = self._shallow()
         base_warnings = [_warn_shallow()] if shallow else []
@@ -560,6 +571,8 @@ class GitRepository:
 
         filtered = [r for r in recs if keep(r)]
         if after is not None:
+            if not isinstance(after, str):
+                raise BadRevision("Invalid cursor.")
             cursor = after.strip().lower()
             idx = next((i for i, r in enumerate(filtered) if r.sha == cursor), None)
             if idx is None:
@@ -593,7 +606,7 @@ class GitRepository:
         if _FULL_SHA.match(value):
             try:
                 obj = self._obj(value)
-            except _Missing as exc:
+            except _CORRUPT as exc:
                 raise BadRevision("Unknown commit.") from exc
             if not isinstance(obj, Commit):
                 raise BadRevision("Not a commit.")
@@ -612,34 +625,69 @@ class GitRepository:
     # -- diff
 
     def changed_paths(self, from_sha: str | None, to_sha: str) -> ChangeSet:
-        """Files changed under the scanned folder (renames off).
+        """Files changed under the scanned folder (renames off) between two states.
 
-        ``from_sha`` None: the single commit ``to_sha`` against its first parent (root commit: against the
-        empty tree). Otherwise the net difference ``from_sha`` -> ``to_sha``.
+        ``from_sha``:
+        * ``None`` - the single commit ``to_sha`` against its first parent (a merge shows what it brought in;
+          a root commit is compared with the empty tree; a shallow-boundary commit gives an incomplete result
+          with a ``shallow_boundary`` warning);
+        * :data:`EMPTY_TREE` - against the empty tree (everything in ``to_sha`` is added);
+        * a revision - the net difference ``from_sha`` -> ``to_sha`` (both are *states*; the changes made by
+          ``from_sha`` itself are not included - use :meth:`changed_range` for "commits A..B inclusive").
         """
         to = self.resolve(to_sha)
+        if from_sha is None:
+            return self._diff_from_parent_of(to, to)
+        if from_sha == EMPTY_TREE:
+            return self._diff(None, to)
+        return self._diff(self.resolve(from_sha), to)
+
+    def changed_range(self, older: str, newer: str) -> ChangeSet:
+        """Net changes made by the selected commits ``older`` .. ``newer``, *both ends included*.
+
+        This is how the UI defines a range: base = the first parent of ``older`` (so the changes made by
+        ``older`` itself count), target = ``newer``. If ``older`` is a root commit the base is the empty tree;
+        if it is a shallow-boundary commit (parent not available) the result is incomplete with a
+        ``shallow_boundary`` warning. ``older == newer`` is the same as a single commit. The two ends are not
+        required to be ordered or related; the result is always the tree difference base -> newer.
+        """
+        return self._diff_from_parent_of(self.resolve(older), self.resolve(newer))
+
+    def _diff_from_parent_of(self, commit: str, to: str) -> ChangeSet:
+        """Diff from the first parent of ``commit`` (empty tree for a root commit) to ``to``."""
+        if commit in self._shallow():
+            return self._incomplete(
+                None,
+                to,
+                GitWarning(
+                    "shallow_boundary",
+                    "History is truncated at this commit (shallow clone); its parent is not available, "
+                    "so its changes cannot be shown.",
+                ),
+            )
+        try:
+            obj = self._obj(commit)
+        except _CORRUPT:
+            return self._incomplete(None, to, _warn_missing())
+        if not isinstance(obj, Commit):
+            raise BadRevision("Not a commit.")
+        base = obj.parents[0].decode("ascii") if obj.parents else None
+        return self._diff(base, to)
+
+    def _incomplete(self, base: str | None, to: str, warning: GitWarning) -> ChangeSet:
+        self._resolve_prefix()
+        return ChangeSet(
+            from_sha=base,
+            to_sha=to,
+            changes=(),
+            complete=False,
+            warnings=(*self._prefix_warnings, warning),
+        )
+
+    def _diff(self, base: str | None, to: str) -> ChangeSet:
+        """Net tree difference of the scanned folder, ``base`` None = empty tree."""
         self._resolve_prefix()
         warnings: list[GitWarning] = list(self._prefix_warnings)
-        if from_sha is None:
-            to_obj = self._obj(to)
-            if to in self._shallow():
-                return ChangeSet(
-                    from_sha=None,
-                    to_sha=to,
-                    changes=(),
-                    complete=False,
-                    warnings=(
-                        *warnings,
-                        GitWarning(
-                            "shallow_boundary",
-                            "History is truncated at this commit (shallow clone); its parent is not "
-                            "available, so its changes cannot be shown.",
-                        ),
-                    ),
-                )
-            base = to_obj.parents[0].decode("ascii") if to_obj.parents else None
-        else:
-            base = self.resolve(from_sha)
         try:
             old_tree = self._prefix_tree(base) if base is not None else None
             new_tree = self._prefix_tree(to)
@@ -660,24 +708,24 @@ class GitRepository:
                             new_sha=new.sha.decode("ascii") if new is not None and new.sha else None,
                         )
                     )
-        except (_Missing, KeyError):
-            return ChangeSet(
-                from_sha=base,
-                to_sha=to,
-                changes=(),
-                complete=False,
-                warnings=(
-                    *warnings,
-                    GitWarning(
-                        "missing_objects",
-                        "Some objects needed for this comparison are not available locally "
-                        "(partial or shallow clone).",
-                    ),
-                ),
-            )
+        except BadRevision:
+            raise
+        except _CORRUPT:
+            return self._incomplete(base, to, _warn_missing())
         changes.sort(key=lambda c: c.path)
+        truncated = len(changes) > MAX_CHANGES
+        if truncated:
+            changes = changes[:MAX_CHANGES]
+            warnings.append(
+                GitWarning("too_many_changes", f"More than {MAX_CHANGES} files changed; the list is cut.")
+            )
         return ChangeSet(
-            from_sha=base, to_sha=to, changes=tuple(changes), complete=True, warnings=tuple(warnings)
+            from_sha=base,
+            to_sha=to,
+            changes=tuple(changes),
+            complete=True,
+            warnings=tuple(warnings),
+            truncated=truncated,
         )
 
 
@@ -737,11 +785,33 @@ def _split_message(message: str) -> tuple[str, str]:
 
 
 def _iso(epoch: int, tz_seconds: int) -> str:
+    """ISO 8601 date; broken commits (absurd time or offset) fall back to UTC, then to an empty string."""
     try:
         tz = timezone(timedelta(seconds=tz_seconds))
-    except ValueError:  # out-of-range offset in a broken commit
+    except (ValueError, OverflowError, TypeError):  # out-of-range offset in a broken commit
         tz = UTC
-    return datetime.fromtimestamp(epoch, tz).isoformat()
+    for zone in (tz, UTC):
+        try:
+            return datetime.fromtimestamp(epoch, zone).isoformat()
+        except (OSError, OverflowError, ValueError):
+            continue
+    return ""
+
+
+def _as_int(value: object, name: str) -> int:
+    if isinstance(value, bool):
+        raise InvalidArgument(f"Invalid {name}.")
+    try:
+        return int(value)  # type: ignore[call-overload]
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise InvalidArgument(f"Invalid {name}.") from exc
+
+
+def _warn_missing() -> GitWarning:
+    return GitWarning(
+        "missing_objects",
+        "Some objects needed for this comparison are not available locally (partial or shallow clone).",
+    )
 
 
 def _info(rec: _Rec, touches: bool | None, shallow: bool) -> CommitInfo:

@@ -1,5 +1,8 @@
 """Git reader (app.gitview.repo) against dulwich-built fixture repositories; no git executable needed."""
 
+import os
+import stat
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -8,7 +11,15 @@ from _gitrepo import Gitlink, RepoBuilder, snapshot
 from dulwich.repo import Repo
 
 from app.gitview import repo as gv
-from app.gitview.repo import BadRevision, NotARepository, open_repository, repo_status
+from app.gitview.repo import (
+    EMPTY_TREE,
+    BadRevision,
+    GitViewError,
+    InvalidArgument,
+    NotARepository,
+    open_repository,
+    repo_status,
+)
 
 P = "is/Packages/"
 
@@ -462,23 +473,181 @@ def test_bare_repository_is_not_usable(tmp_path):
 # ------------------------------------------------------------------------------------------- read-only
 
 
-def test_reader_writes_nothing(tmp_path):
+def _exercise(folder: Path) -> None:
+    """Call every public function; results do not matter, only that nothing is written."""
+    repo_status(folder)
+    with open_repository(folder) as gr:
+        gr.status()
+        page = gr.commits(text="c", author="alice")
+        if page.items:
+            gr.commits(limit=2, after=page.items[0].sha)
+        all_shas = [c.sha for c in gr.commits().items]
+        gr.resolve(all_shas[-1][:8])
+        for x in all_shas:
+            gr.changed_paths(None, x)
+            gr.changed_range(x, all_shas[0])
+        gr.changed_paths(EMPTY_TREE, all_shas[0])
+        gr.changed_paths(all_shas[-1], all_shas[0])
+
+
+def _packed_repo(tmp_path: Path) -> tuple[Path, dict[str, str]]:
     b = _main_repo(tmp_path / "repo")
     b.pack()  # read through pack + idx, the realistic layout
-    s = b.shas
     b.close()
     root = tmp_path / "repo"
-    sub = root / "is" / "Packages" / "PkgA"
-    sub.mkdir()
+    (root / "is" / "Packages" / "PkgA").mkdir()
+    return root, b.shas
+
+
+def test_reader_writes_nothing(tmp_path):
+    root, s = _packed_repo(tmp_path)
     before = snapshot(root)
-    for folder in (root, root / "is" / "Packages", sub):
-        repo_status(folder)
-        with open_repository(folder) as gr:
-            gr.status()
-            gr.commits(text="c", author="alice")
-            gr.commits(limit=2, after=s["c5"])
-            gr.resolve(s["c3"][:8])
-            for x in ("c1", "c2", "c4", "m1", "c6"):
-                gr.changed_paths(None, s[x])
-            gr.changed_paths(s["c1"], s["c6"])
+    for folder in (root, root / "is" / "Packages", root / "is" / "Packages" / "PkgA"):
+        _exercise(folder)
     assert snapshot(root) == before
+
+
+def test_reader_writes_nothing_shallow(tmp_path):
+    root, s = _packed_repo(tmp_path)
+    (root / ".git" / "shallow").write_text(s["c2"] + "\n")
+    before = snapshot(root)
+    _exercise(root / "is" / "Packages")
+    assert snapshot(root) == before
+
+
+def test_reader_writes_nothing_linked_worktree(tmp_path):
+    root, s = _packed_repo(tmp_path)
+    r = Repo(str(root))
+    r.refs[b"refs/heads/wt"] = s["c4"].encode()
+    r.worktrees.add(str(tmp_path / "wt"), branch=b"wt").close()
+    r.close()
+    folder = tmp_path / "wt" / "is" / "Packages"
+    folder.mkdir(parents=True, exist_ok=True)
+    before = (snapshot(root), snapshot(tmp_path / "wt"))
+    _exercise(folder)
+    assert (snapshot(root), snapshot(tmp_path / "wt")) == before
+
+
+def _chmod_tree(root: Path, writable: bool) -> None:
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in [*dirnames, *filenames, ""]:
+            p = os.path.join(dirpath, name) if name else dirpath
+            mode = os.stat(p).st_mode
+            os.chmod(p, mode | stat.S_IWUSR if writable else mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores write permissions")
+def test_reader_works_on_read_only_repository(tmp_path):
+    root, s = _packed_repo(tmp_path)
+    (root / ".git" / "shallow").write_text(s["c2"] + "\n")
+    _chmod_tree(root, writable=False)
+    try:
+        before = snapshot(root)
+        for folder in (root, root / "is" / "Packages"):
+            _exercise(folder)
+        with open_repository(root / "is" / "Packages") as gr:
+            assert gr.status().head == s["c6"]
+            assert [c.path for c in gr.changed_range(s["c4"], s["c6"]).changes]
+        assert snapshot(root) == before
+    finally:
+        _chmod_tree(root, writable=True)
+
+
+# ------------------------------------------------------------------------------------------- ranges, limits, robustness
+
+
+def test_changed_range_includes_both_end_commits(built):
+    s = built.shas
+    with open_repository(_folder(built)) as gr:
+        # c2 (modify flow.xml) .. c4 (delete flowOne): base = c1, so c2's own change is inside the range
+        rng = gr.changed_range(s["c2"], s["c4"])
+        assert rng.complete and rng.from_sha == s["c1"] and rng.to_sha == s["c4"]
+        assert _paths(rng) == [
+            ("PkgA/ns/a/flowOne/flow.xml", "deleted"),
+            ("PkgA/ns/a/flowOne/node.ndf", "deleted"),
+        ]
+        assert _paths(gr.changed_range(s["c5"], s["c5"])) == _paths(gr.changed_paths(None, s["c5"]))
+        assert _paths(gr.changed_range(s["c5"], s["c6"])) == []  # change + revert
+
+
+def test_changed_range_from_root_uses_empty_tree(built):
+    s = built.shas
+    with open_repository(_folder(built)) as gr:
+        rng = gr.changed_range(s["c1"], s["c2"])
+        assert rng.complete and rng.from_sha is None
+        assert _paths(rng) == _paths(gr.changed_paths(EMPTY_TREE, s["c2"]))
+        assert ("PkgA/ns/a/flowOne/flow.xml", "added") in _paths(rng)
+        assert all(st == "added" for _, st in _paths(rng))
+
+
+def test_changed_range_from_shallow_boundary_is_incomplete(tmp_path):
+    b = _main_repo(tmp_path / "repo")
+    s = b.shas
+    b.loose_object_path(s["c1"]).unlink()
+    b.close()
+    (tmp_path / "repo" / ".git" / "shallow").write_text(s["c2"] + "\n")
+    with open_repository(tmp_path / "repo" / "is" / "Packages") as gr:
+        rng = gr.changed_range(s["c2"], s["c6"])
+        assert rng.complete is False and rng.changes == () and rng.to_sha == s["c6"]
+        assert [w.code for w in rng.warnings] == ["shallow_boundary"]
+        assert gr.changed_range(s["c4"], s["c6"]).complete is True
+        # the explicit empty base still works at the boundary
+        assert gr.changed_paths(EMPTY_TREE, s["c2"]).complete is True
+
+
+def test_empty_tree_sentinel(built):
+    with open_repository(_folder(built)) as gr:
+        cs = gr.changed_paths(EMPTY_TREE, built.shas["c6"])
+    assert cs.complete and cs.from_sha is None
+    assert {st for _, st in _paths(cs)} == {"added"} and len(cs.changes) == 5
+
+
+def test_bad_paging_arguments(built):
+    with open_repository(_folder(built)) as gr:
+        for kwargs in ({"limit": "x"}, {"offset": None}, {"limit": True}, {"offset": 1e400}):
+            with pytest.raises(InvalidArgument):
+                gr.commits(**kwargs)
+        with pytest.raises(BadRevision):
+            gr.commits(after=123)  # type: ignore[arg-type]
+        assert len(gr.commits(limit="2").items) == 2
+
+
+def test_changed_paths_cap(built, monkeypatch):
+    monkeypatch.setattr(gv, "MAX_CHANGES", 2)
+    with open_repository(_folder(built)) as gr:
+        cs = gr.changed_paths(None, built.shas["c1"])
+        assert cs.truncated is True and cs.complete is True and len(cs.changes) == 2
+        assert [c.path for c in cs.changes] == ["PkgA/manifest.v3", "PkgA/ns/a/flowOne/flow.xml"]
+        assert "too_many_changes" in [w.code for w in cs.warnings]
+        assert gr.changed_paths(None, built.shas["c2"]).truncated is False
+
+
+def test_missing_objects_never_escape_as_internal_errors(tmp_path):
+    b = _main_repo(tmp_path / "repo")
+    s = b.shas
+    head_tree = b.repo.object_store[s["c6"].encode()].tree.decode()
+    b.loose_object_path(head_tree).unlink()
+    b.loose_object_path(s["c3"]).unlink()
+    b.close()
+    folder = tmp_path / "repo" / "is" / "Packages"
+    st = repo_status(folder)
+    assert st.is_repo and st.head == s["c6"]
+    with open_repository(folder) as gr:
+        page = gr.commits()
+        assert page.truncated is True and page.items[0].touches_folder is None
+        for call in (
+            lambda: gr.changed_paths(None, s["c6"]),
+            lambda: gr.changed_range(s["c2"], s["c6"]),
+            lambda: gr.changed_paths(EMPTY_TREE, s["c6"]),
+        ):
+            cs = call()
+            assert cs.complete is False and "missing_objects" in [w.code for w in cs.warnings]
+        with pytest.raises(GitViewError):
+            gr.changed_range(s["c3"], s["c6"])  # unknown (missing) commit -> bad_revision
+
+
+def test_iso_date_fallbacks():
+    assert gv._iso(0, 3600) == "1970-01-01T01:00:00+01:00"
+    assert gv._iso(0, 10**9) == "1970-01-01T00:00:00+00:00"  # absurd offset -> UTC
+    assert gv._iso(10**20, 0) == ""  # absurd time -> no date instead of a crash

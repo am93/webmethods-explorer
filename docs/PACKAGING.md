@@ -28,9 +28,10 @@ SQLAlchemy SQLite submodules as hidden imports. If a future migration imports a 
 add it to `hiddenimports` in `backend/pyinstaller.spec` (the smoke test will catch a miss, since startup
 runs all migrations).
 
-The Changes view reads git repositories with `dulwich` (pure Python, no git executable); the spec collects
-all `dulwich` submodules because its optional native speedups are imported inside `try/except`. Without
-them dulwich falls back to pure Python (slower, same results).
+The Changes view reads git repositories with `dulwich` (pure Python, no git executable). Its Python modules
+are found by normal import analysis; the spec names its optional native speedups (`dulwich._objects`,
+`dulwich._pack`, `dulwich._diff_tree`), which are imported inside `try/except`. Without them dulwich falls
+back to pure Python (slower, same results).
 
 ## Building locally
 

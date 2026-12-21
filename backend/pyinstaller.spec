@@ -75,8 +75,9 @@ hiddenimports += collect_submodules("app")
 hiddenimports += collect_submodules("alembic")
 hiddenimports += collect_submodules("uvicorn")  # loops/protocols/lifespan are chosen at runtime
 hiddenimports += collect_submodules("sqlalchemy.dialects.sqlite")
-# dulwich imports its optional native speedups (_objects, _pack, _diff_tree) inside try/except.
-hiddenimports += collect_submodules("dulwich")
+# dulwich imports its optional native speedups inside try/except; name them so the bundle keeps them
+# (a build Python without the binary wheel only warns; dulwich then runs as pure Python).
+hiddenimports += ["dulwich._objects", "dulwich._pack", "dulwich._diff_tree"]
 hiddenimports += ["sqlalchemy.dialects.sqlite.pysqlite", "mako.template", "pydantic_settings", "sqlite3"]
 for optional in ("websockets", "wsproto", "httptools", "h11", "anyio._backends._asyncio"):
     hiddenimports.append(optional)
