@@ -481,15 +481,29 @@ def _apply_code_notes(
                 a.references_error = new
 
 
-def _code_analysis(
-    sf, instance_id: str, scan_id: str, source, package_names: list[str], run: _Run | None = None,
+@dataclass
+class _CodeSearch:
+    """What a code search found; written by ``_code_save`` (nothing is written when ``cancelled``)."""
+
+    refs: list[RawRef] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    results: dict[str, Any] = field(default_factory=dict)  # package -> PackageAnalysis
+    fingerprints: dict[str, dict] = field(default_factory=dict)  # package -> what was searched
+    analysed: list[str] = field(default_factory=list)
+    structural: set[str] = field(default_factory=set)
+    cancelled: bool = False
+
+
+def _code_search(
+    sf, instance_id: str, source, package_names: list[str], run: _Run | None = None,
     incremental: bool = False, workers: int = 1,
-) -> tuple[int, list[str]]:
+) -> _CodeSearch:
     """Optional text search of Java sources and non-flow node files for names of known assets.
 
-    The slow part (reading files) runs with NO open database transaction, so progress updates and
-    other requests are never blocked; the results are written in one short transaction at the end.
-    Packages are searched by up to ``workers`` threads (read-only work, results merged in listing order).
+    Reads files only, with NO open database transaction, so progress updates and other requests are never
+    blocked; ``_code_save`` writes the results afterwards. Packages are checked for changes and searched by up
+    to ``workers`` threads (read-only work); results are merged and counted in listing order, so progress moves
+    as soon as the first package is done and the stored results stay deterministic.
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -502,9 +516,8 @@ def _code_analysis(
         package_fingerprint,
     )
 
-    structural = {REG.normalize("flow"), REG.normalize("record")}
-    refs: list[RawRef] = []
-    warnings: list[str] = []
+    out = _CodeSearch(structural={REG.normalize("flow"), REG.normalize("record")})
+    structural = out.structural
     package_assets: dict[str, list[CodeAsset]] = {}
     previous: dict[str, dict] = {}
     with sf() as s:  # short read-only session
@@ -520,74 +533,79 @@ def _code_analysis(
             package_assets[pkg] = [CodeAsset(qn, typ, nsp or "", name, typ in structural)
                                    for qn, typ, nsp, name in rows]
     known_fp = hashlib.sha256("\n".join(sorted(known)).encode()).hexdigest()
-    fingerprints: dict[str, dict] = {}
-    results: dict[str, PackageAnalysis] = {}
-    analysed: list[str] = []
     if run is not None:
         run.packages_total, run.packages_done = len(package_names), 0
 
-    def work(pkg: str, pkg_dir) -> PackageAnalysis:  # runs in a worker thread: reads files only
-        if run is not None and run.stop.is_set():
+    def stopped() -> bool:
+        return run is not None and (run.stop.is_set() or run.cancel.is_set())
+
+    def work(pkg: str, pkg_dir) -> tuple[dict, PackageAnalysis | None]:  # worker thread: reads files only
+        if stopped():
             raise ScanStopped("scan cancelled")
-        return analyse_package_ex(pkg_dir, package_assets.get(pkg, []), known)
+        fp = {"files": package_fingerprint(pkg_dir, package_assets.get(pkg, [])), "known": known_fp}
+        if incremental and previous.get(pkg, {}).get("files") == fp["files"] \
+                and previous[pkg].get("known") == known_fp:
+            return fp, None  # nothing this search reads has changed since its last scan
+        if stopped():
+            raise ScanStopped("scan cancelled")
+        return fp, analyse_package_ex(pkg_dir, package_assets.get(pkg, []), known)
 
     pool = ThreadPoolExecutor(max(1, workers), thread_name_prefix="wm-code")
     try:
         pending: list[tuple[int, str, object]] = []
         for n, pkg in enumerate(package_names, 1):
             pkg_dir = source.package_dir(pkg)
-            if pkg_dir is None:
-                pending.append((n, pkg, None))
-                continue
-            fp = {"files": package_fingerprint(pkg_dir, package_assets.get(pkg, [])), "known": known_fp}
-            if incremental and previous.get(pkg, {}).get("files") == fp["files"] \
-                    and previous[pkg].get("known") == known_fp:
-                pending.append((n, pkg, None))  # nothing this search reads has changed since its last scan
-                continue
-            fingerprints[pkg] = fp
-            pending.append((n, pkg, pool.submit(work, pkg, pkg_dir)))
+            pending.append((n, pkg, None if pkg_dir is None else pool.submit(work, pkg, pkg_dir)))
         for n, pkg, fut in pending:  # consumed in listing order: deterministic results and progress
             if run is not None:
-                if run.cancel.is_set():
-                    return 0, warnings  # cancelled: keep the previous results, write nothing
+                if stopped():
+                    out.cancelled = True  # keep the previous results, write nothing
+                    return out
                 run.current_package = pkg
                 run.activity, run.activity_since = f"searching code in {pkg}", time.monotonic()
             if fut is not None:
                 try:
-                    res = fut.result()
+                    fp, res = fut.result()
                 except ScanStopped:
-                    return 0, warnings
-                results[pkg] = res
-                analysed.append(pkg)
-                warnings.extend(res.warnings)
-                for r in res.refs:
-                    refs.append(RawRef(
-                        owner_qualified_name=r.owner_qualified_name, owner_package=pkg, owner_type=r.owner_type,
-                        other_qualified_name=r.target_qualified_name, relationship_type=r.relationship_type,
-                        discovery_method="inferred", confidence="inferred", evidence_source=EVIDENCE_SOURCE,
-                        evidence={"file": r.file, "line": r.line, **({"via": r.via} if r.via else {})},
-                    ))
+                    out.cancelled = True
+                    return out
+                if res is not None:
+                    out.fingerprints[pkg] = fp
+                    out.results[pkg] = res
+                    out.analysed.append(pkg)
+                    out.warnings.extend(res.warnings)
+                    for r in res.refs:
+                        out.refs.append(RawRef(
+                            owner_qualified_name=r.owner_qualified_name, owner_package=pkg, owner_type=r.owner_type,
+                            other_qualified_name=r.target_qualified_name, relationship_type=r.relationship_type,
+                            discovery_method="inferred", confidence="inferred", evidence_source=EVIDENCE_SOURCE,
+                            evidence={"file": r.file, "line": r.line, **({"via": r.via} if r.via else {})},
+                        ))
             if run is not None:
                 run.packages_done = n
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
-    if run is not None:
-        run.activity = None
-    with sf() as s, s.begin():  # short write transaction
+    return out
+
+
+def _code_save(sf, instance_id: str, scan_id: str, found: _CodeSearch) -> int:
+    """Write what ``_code_search`` found in ONE transaction: a failure leaves the previous results intact."""
+    from app.scanner.code_analysis import EVIDENCE_SOURCE
+
+    with sf() as s, s.begin():
         s.execute(delete(Dependency).where(
             Dependency.instance_id == instance_id, Dependency.evidence_source == EVIDENCE_SOURCE,
-            Dependency.source_package.in_(analysed)))
-        for pname, res in results.items():
-            _apply_code_notes(s, instance_id, pname, res.searched, res.missing_source, structural)
-        for pname, fp in fingerprints.items():  # remember what was searched, for incremental code scans
+            Dependency.source_package.in_(found.analysed)))
+        for pname, res in found.results.items():
+            _apply_code_notes(s, instance_id, pname, res.searched, res.missing_source, found.structural)
+        for pname, fp in found.fingerprints.items():  # remember what was searched, for incremental code scans
             pk = s.scalar(select(Package).where(Package.instance_id == instance_id, Package.name == pname))
-            if pk is not None and pname in results:
+            if pk is not None and pname in found.results:
                 pk.raw = {**(pk.raw or {}), "code_scan": {
-                    **fp, "missing": sorted(results[pname].missing_source), "at": utcnow().isoformat()}}
-        result = resolve_references(s, instance_id, refs)
-        inserted = store_dependencies(s, instance_id, [d for d in result.dependencies if d.target_asset_id],
-                                      scan_id=scan_id)
-    return inserted, warnings
+                    **fp, "missing": sorted(found.results[pname].missing_source), "at": utcnow().isoformat()}}
+        result = resolve_references(s, instance_id, found.refs)
+        return store_dependencies(s, instance_id, [d for d in result.dependencies if d.target_asset_id],
+                                  scan_id=scan_id)
 
 
 def _invalidate_checksums(sf, ids: list[str]) -> None:
@@ -694,6 +712,7 @@ class _Run:
     timing: dict[str, float] = field(default_factory=dict)  # phase -> seconds (+ file counters)
     stop: threading.Event = field(default_factory=threading.Event)  # cancel flag for worker threads
     last_progress_mono: float = 0.0
+    live: Snapshot | None = None  # latest snapshot, served by the API while the scan row may lag behind
 
     def add_time(self, key: str, seconds: float) -> None:
         self.timing[key] = self.timing.get(key, 0.0) + seconds  # event loop only
@@ -713,8 +732,11 @@ class _Run:
         return out
 
     def snapshot(self) -> Snapshot:
-        """Copy of counters + progress; call on the event loop only."""
-        return asdict(self.counters), self.progress
+        """Copy of counters + progress; call on the event loop only. Also published as ``live``: the copy is
+        never changed afterwards, so API threads may read it while a long write holds the database."""
+        snap = asdict(self.counters), self.progress
+        self.live = snap
+        return snap
 
 
 def _category(exc: BaseException) -> str:
@@ -754,6 +776,8 @@ def _retryable(exc: BaseException) -> bool:
 
 
 class ScanManager:
+    heartbeat_s = 3.0
+
     def __init__(
         self,
         session_factory: sessionmaker[Session],
@@ -815,6 +839,14 @@ class ScanManager:
 
     def is_active(self, instance_id: str) -> bool:
         return instance_id in self._runs
+
+    def live_snapshot(self, scan_id: str) -> Snapshot | None:
+        """(counters, progress) of a scan running in this process, newer than its row while a long write holds
+        the database; None once the final state is written (or for a scan not running here)."""
+        run = self._by_scan.get(scan_id)
+        if run is None or run.closed:
+            return None
+        return run.live
 
     async def wait(self, scan_id: str) -> None:
         run = self._by_scan.get(scan_id)
@@ -882,10 +914,21 @@ class ScanManager:
             await asyncio.gather(work, stop, return_exceptions=True)
 
     async def _heartbeat(self, run: _Run) -> None:
-        """Refresh persisted progress every few seconds so the UI can tell 'waiting' from 'dead'."""
-        while True:
-            await asyncio.sleep(3)
-            await self._persist_activity(run)
+        """Refresh progress every few seconds so the UI can tell 'waiting' from 'dead'.
+
+        The in-memory snapshot (served by the API) is refreshed on every tick, even while a progress write
+        waits for a long transaction to release the database: that write runs as its own task and the next
+        one is only started when it has finished."""
+        write: asyncio.Task | None = None
+        try:
+            while True:
+                await asyncio.sleep(self.heartbeat_s)
+                run.snapshot()
+                if (write is None or write.done()) and not run.db_lock.locked():
+                    write = asyncio.create_task(self._persist_activity(run))
+        finally:
+            if write is not None and not write.done():
+                write.cancel()
 
     async def _make_source(self, instance: IntegrationServerInstance) -> InventorySource:
         src = self.source_factory(instance)
@@ -999,7 +1042,6 @@ class ScanManager:
                     if not hasattr(source, "analyze_code"):
                         raise SourceError("code analysis needs a local-folder instance", retryable=False)
                     source.analyze_code = True
-                    run.packages_done = run.packages_total
                 else:
                     await self._scan_packages(run, source, packages)
                 names = {p.name for p in packages}
@@ -1046,11 +1088,18 @@ class ScanManager:
             await self._persist_activity(run, force=True)
             t_code = perf_counter()
             try:
-                found, warns = await self._db(
-                    _code_analysis, self.sf, iid, run.scan_id, source, sorted(names), run,
+                search = await self._db(
+                    _code_search, self.sf, iid, source, sorted(names), run,
                     run.kind == "code_incremental", run.concurrency,
                 )
-                run.counters.dependencies_discovered += found
+                warns = search.warnings
+                if not (search.cancelled or run.cancel.is_set() or run.stop.is_set()):
+                    # one write transaction; say so first (the row cannot change until it commits)
+                    self._set_activity(run, f"saving {len(search.refs)} code references")
+                    await self._persist_activity(run, force=True)
+                    run.counters.dependencies_discovered += await self._db(
+                        _code_save, self.sf, iid, run.scan_id, search)
+                    run.activity = None
                 if warns:
                     await self._db(_add_errors, self.sf, run.scan_id, iid,
                                    [ErrorRec("extraction", w, phase="code analysis") for w in warns])  # fmt: skip

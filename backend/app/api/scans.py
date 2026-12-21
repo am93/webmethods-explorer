@@ -68,6 +68,19 @@ def _out(s: Scan) -> ScanOut:
     return ScanOut(duration_s=dur, **data)
 
 
+def _live_out(request: Request, s: Scan) -> ScanOut:
+    """``_out`` with the in-memory progress of a scan running in this process: its row can lag behind while a
+    long write (e.g. saving code references) holds the database. The row itself is never changed here."""
+    out = _out(s)
+    mgr = getattr(request.app.state, "scan_manager", None)
+    if s.status in ACTIVE_STATUSES and mgr is not None:
+        snap = mgr.live_snapshot(s.id)
+        if snap is not None:
+            counters, progress = snap
+            out = out.model_copy(update={**counters, "progress": progress})
+    return out
+
+
 def _get(session, scan_id: str) -> Scan:
     scan = session.get(Scan, scan_id)
     if scan is None:
@@ -91,6 +104,7 @@ async def start_scan(body: ScanIn, request: Request, session: SessionDep):
 
 @router.get("", response_model=Page[ScanOut])
 def list_scans(
+    request: Request,
     session: SessionDep,
     instance_id: str | None = None,
     limit: int = Query(100, ge=1, le=MAX_LIMIT),
@@ -101,13 +115,13 @@ def list_scans(
     if instance_id:
         q, cq = q.where(Scan.instance_id == instance_id), cq.where(Scan.instance_id == instance_id)
     q = q.order_by(Scan.started_at.desc().nulls_first(), Scan.id.desc()).limit(limit).offset(offset)
-    items = [_out(s) for s in session.scalars(q)]
+    items = [_live_out(request, s) for s in session.scalars(q)]
     return Page[ScanOut](items=items, total=session.scalar(cq) or 0, limit=limit, offset=offset)
 
 
 @router.get("/{scan_id}", response_model=ScanOut)
-def get_scan(scan_id: str, session: SessionDep):
-    return _out(_get(session, scan_id))
+def get_scan(scan_id: str, request: Request, session: SessionDep):
+    return _live_out(request, _get(session, scan_id))
 
 
 @router.post("/{scan_id}/cancel", response_model=ScanOut)
