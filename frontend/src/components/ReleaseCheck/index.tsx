@@ -1,19 +1,16 @@
 import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Search } from "lucide-react";
 import { ApiError } from "../../api/http";
-import { inventoryApi } from "../../api/inventoryApi";
 import { isMockRelease } from "../../api/releaseApi";
 import type { ReleaseCheckOut } from "../../api/releaseTypes";
-import { inventoryKeys } from "../../hooks/useInventory";
-import { selectionStore, useSelection } from "../../stores/selectionStore";
+import { useSelection } from "../../stores/selectionStore";
 import PoolEditor from "./PoolEditor";
 import ReleaseGraph from "./ReleaseGraph";
 import ResultList from "./ResultList";
 import { poolPackageCount, summaryText } from "./findings";
 import { normalizeTicket } from "./tickets";
 import { usePool, useReleaseCheck } from "./useRelease";
-import { viewStore } from "./viewStore";
+import { useOpenInExplorer } from "./openInExplorer";
 
 /** Instance id used by `?mockRelease=1` when no instance is selected (the mock ignores it). */
 const MOCK_IID = "inst-1";
@@ -22,21 +19,6 @@ type SubTab = "list" | "graph";
 const SUB_TABS: { id: SubTab; label: string }[] = [{ id: "list", label: "List" }, { id: "graph", label: "Graph" }];
 
 const errorText = (e: unknown) => (e instanceof ApiError ? e.detail : e instanceof Error ? e.message : String(e));
-
-/** Select the entity in the explorer: details at once, then the tree expands to it once its path is known. */
-function useOpenInExplorer() {
-  const qc = useQueryClient();
-  return (assetId: string) => {
-    viewStore.set("explorer");
-    selectionStore.focusAsset(assetId);
-    void qc
-      .fetchQuery({ queryKey: inventoryKeys.asset(assetId), queryFn: () => inventoryApi.asset(assetId) })
-      .then((a) => selectionStore.requestReveal({
-        assetId: a.id, packageName: a.package_name, namespacePath: a.namespace_path, assetType: a.asset_type,
-      }))
-      .catch(() => undefined); // unknown asset: it stays selected (details show the error)
-  };
-}
 
 /**
  * Why a check without findings is still not a clean "no relation" (null = it is): nothing was compared, or the
