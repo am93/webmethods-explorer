@@ -159,13 +159,13 @@ describe("ChangesView", () => {
   test("?mockGit=1: commit history left, the selection's changes right", async () => {
     window.history.replaceState(null, "", "/?mockGit=1");
     renderView();
-    const list = await screen.findByRole("list", { name: "Commits" });
+    const list = await screen.findByRole("listbox", { name: "Commits" });
     expect(screen.getByText(/Select a commit in the history/)).toBeInTheDocument();
     fireEvent.click(within(list).getByText(/Move formatDate to OrderPkg/));
     expect(await screen.findByRole("list", { name: "Changed packages" })).toHaveTextContent("OrderPkg");
     expect(screen.getByText("1 commit selected")).toBeInTheDocument();
     fireEvent.click(within(list).getByText(/Remove legacySubmit/), { shiftKey: true });
-    expect(screen.getByText("A range of commits selected")).toBeInTheDocument();
+    expect(screen.getByText("2 commits selected")).toBeInTheDocument();
     expect(await screen.findByText(/2 packages, 2 entities/)).toBeInTheDocument();
   });
 
