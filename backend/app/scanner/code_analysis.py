@@ -377,6 +377,14 @@ def _is_java(a: CodeAsset) -> bool:
     return (a.asset_type or "").lower().startswith("java")
 
 
+def class_owners(assets: Iterable[CodeAsset], class_key: str) -> list[CodeAsset]:
+    """Assets a Java class (``java_class_key``) belongs to, as ``analyse_package_ex`` decides: the java-typed
+    services of that folder, or, when the folder has none typed "java", every asset of the folder."""
+    in_folder = [a for a in assets if a.namespace_path == class_key]
+    java = [a for a in in_folder if _is_java(a)]
+    return java or in_folder
+
+
 def _java_files(pkg_dir: Path, wanted: set[str]) -> tuple[dict[str, list[Path]], int]:
     """Paths of the .java files whose class key is in ``wanted`` (none is opened) and the count of others."""
     found: dict[str, list[Path]] = {}

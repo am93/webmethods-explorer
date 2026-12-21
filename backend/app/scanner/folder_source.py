@@ -412,7 +412,7 @@ class FolderInventorySource:
             walk_errors.append(f"{exc.filename or '?'}: {type(exc).__name__}")
 
         for parts, files in _walk_assets(str(ns_root), on_error, self.stop_event):
-            qn = (".".join(parts[:-1]) + ":" if len(parts) > 1 else "") + parts[-1]
+            qn = asset_qualified_name(parts)
             assets.append(
                 self._read_asset(qn, files.get(FLOW_FILE), files[NODE_FILE], parts, stats, searched, missing)
             )
@@ -491,6 +491,11 @@ class FolderInventorySource:
             ra.references_error = "; ".join(problems)
         # dependents are not stored in files: they are derived from other assets' references
         return ra
+
+
+def asset_qualified_name(parts: tuple[str, ...] | list[str]) -> str:
+    """Asset directory parts below ``ns`` -> qualified name (``a/b/svc`` -> ``a.b:svc``; one part: as is)."""
+    return (".".join(parts[:-1]) + ":" if len(parts) > 1 else "") + parts[-1]
 
 
 def _entry_is_symlink(entry: os.DirEntry[str]) -> bool | None:
