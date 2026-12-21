@@ -366,3 +366,28 @@ def test_git_flow_only_change_of_unscanned_asset_is_a_ghost(tmp_path: Path):
         mc = m.resolve(m.map_changes(cs), m.ScanIndex({"PkgA": False}, []), is_asset_file=in_git)
     assert set(ents(mc)) == {("PkgA", "a:svc")} and not mc.entities[0].in_scan
     assert pkgs(mc)["PkgA"].paths == ("PkgA/ns/a/readme.txt",)
+
+
+def test_resolve_is_package_keeps_unscanned_package():
+    asked: list[str] = []
+
+    def is_package(name: str) -> bool:
+        asked.append(name)
+        return name == "Real"
+
+    idx = m.ScanIndex({}, [])
+    mc = m.resolve(m.map_changes([fc("Real/pub/x.html"), fc("docs/readme.md")]), idx, is_package=is_package)
+    assert set(pkgs(mc)) == {"Real"} and mc.outside == ("docs/readme.md",)
+    assert sorted(asked) == ["Real", "docs"]
+
+
+def test_resolve_renamed_away_is_package_evidence():
+    # an unscanned package whose only change is an entity moved (exact rename) to another package
+    idx = m.ScanIndex({}, [])
+    mapped = m.map_changes([
+        fc("Old/ns/a/s/node.ndf", D, old="blob1"), fc("New/ns/a/s/node.ndf", A, new="blob1"),
+    ])
+    assert pkgs(mapped)["Old"].renamed_away == ("a:s",)
+    mc = m.resolve(mapped, idx)
+    assert pkgs(mc)["Old"].renamed_away == ("a:s",) and mc.outside == ()
+    assert ents(mc)[("New", "a:s")].renamed_from == ("Old", "a:s")

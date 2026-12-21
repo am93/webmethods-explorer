@@ -114,6 +114,51 @@ entries (blank/missing/invalid/longer than 200 chars -> `422`); unknown instance
   `"<n> unresolved references of the new ticket were not checked"` (unresolved rows whose source has the new ticket).
   These cases still answer `200` with empty findings where applicable.
 
+## Changes view – git (`/api/instances/{iid}/git/*`)
+Read-only, GET only. The scanned folder (`scan_config.folder_path`) is read with dulwich (no git executable, nothing
+under `.git` is ever written). Packages/entities come from git paths (rules: `backend/app/gitview/mapping.py`);
+types and dependencies come from the **last scan**, not from the selected commit. Unknown instance -> `404`.
+Errors: not a folder instance / folder not in a git repo / unsupported repo / missing objects -> `409`; unknown,
+malformed or ambiguous revision, a range end not on the current branch, a bad cursor -> `422` (FastAPI's own query
+validation is `422` too). `detail` is always a plain string. Incomplete diffs (shallow boundary, objects missing
+inside the diff) answer `200` with `complete:false` and a warning.
+`GitWarning {code, message}` codes: `shallow`, `partial`, `no_commits`, `folder_not_in_head`, `history_truncated`,
+`missing_objects`, `shallow_boundary`, `too_many_changes`, `too_many_entities`, `too_many_edges`, `range_not_linear`,
+`no_scan`, `scan_may_be_stale` (HEAD's committer time is after the last scan ended), and on status the error codes.
+- `GET /status` -> `{is_repo, error:"not_folder_instance"|"not_a_repo"|"unsupported_repo"|null, message|null, prefix,
+  head|null, branch|null, detached, shallow, partial, single_package|null, last_scan:{id,kind,status,ended_at}|null,
+  warnings}`. Never an error for a missing repo: `is_repo:false` instead.
+- `GET /commits?limit=200(1..1000)&offset=0&after=<sha>&q=&author=&since=&until=` -> `{items:[{sha, short, subject,
+  body_first_line, author, date, parents:[sha], is_merge, touches_folder|null, shallow}], total, offset, limit,
+  has_more, truncated, warnings}`. Every commit reachable from HEAD (merges included, other branches ignored),
+  newest committer date first, never a parent before its child (topological). `q` = message substring or sha
+  prefix (case-insensitive), `author` = name/e-mail substring, `since/until` = author date bounds; `after` = cursor.
+  History is walked up to 50,000 commits (`truncated`).
+- `GET /changes?to=<rev>[&from=<rev>]` (rev = `HEAD`, a full sha or a unique abbreviated sha, max 80 chars):
+  `to` alone = that commit vs its first parent (a merge shows what it brought in; a root commit vs the empty tree).
+  `from`+`to` = the selected commits older..newer, **both included**: base = first parent of the older one; the two
+  may come in either order (ordered by branch position) and must both be on the current branch; if the older is
+  not an ancestor of the newer, `range.linear=false` + warning `range_not_linear`. `from == to` = single commit.
+  Response `ChangesOut`:
+  `{range:{kind:"commit"|"range", from_sha|null, to_sha, base_sha|null, linear}, complete, truncated,
+  packages:[{id:"pkg:<name>", name, changed:true, state:"added"|"modified"|"deleted", package_level_change,
+  change_count, entity_count, package_level_files, paths:[<=20], renamed_away:[qualified name], in_scan,
+  removed_in_scan, entities:[entity id]}],
+  entities:[{id:"ent:<package>/<qualified_name>", asset_id|null, asset_ids, package, qualified_name, name, type|null,
+  state:"added"|"modified"|"deleted"|"renamed", renamed_from:{package,qualified_name}|null, in_scan, removed_in_scan,
+  ghost, from_java, file_count, paths:[<=20]}],
+  entity_edges:[{id:"<src>-><tgt>", source, target, relationship_types, count}],
+  package_edges:[{id, source:"pkg:..", target:"pkg:..", count, relationship_types}], ghosts:[entity id],
+  outside:{count, sample:[<=50]}, ignored_count, totals:{packages, entities, entities_returned, files},
+  last_scan|null, warnings, limits:{max_entities, max_entity_edges, max_paths, max_outside_sample,
+  max_changed_files}}`.
+  - Entity edges = `dependency` rows of the last scan whose source and target are both alive assets of returned
+    changed entities, one edge per entity pair (`count` = rows); no self-loops. Package edges = those entity edges
+    between different packages (`count` = entity edges). Nothing else is drawn; no dangling edges to ghosts.
+  - `ghost` = not alive in the last scan, or deleted in the selection. `asset_id` only for alive assets.
+  - Caps: 20,000 changed files per diff, 2,000 entities (sorted by package, qualified name; package counts stay
+    complete), 10,000 entity edges -> `truncated:true` + warning.
+
 ## Request guard (security)
 
 Every request must have a loopback `Host` (`127.0.0.1`, `localhost`, `[::1]`); a foreign/`null` `Origin` gets `403`.

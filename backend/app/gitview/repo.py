@@ -646,6 +646,51 @@ class GitRepository:
             raise BadRevision("Unknown commit." if not matches else "Ambiguous abbreviated commit id.")
         return matches[0]
 
+    def order_range(self, a: str, b: str) -> tuple[str, str, bool]:
+        """Order two commits of the current branch for :meth:`changed_range`: ``(older, newer, ancestor)``.
+
+        Both ends must be on the current branch's (possibly truncated) history, else BadRevision. ``older`` is
+        the one listed later in :meth:`commits` order (the order is topological, so an ancestor is always
+        older); the two may arrive in any order. ``ancestor`` tells whether ``older`` is an ancestor of (or
+        equal to) ``newer``; two commits on parallel lines of a merge are not, and the net difference is then
+        still well defined (base = first parent of ``older``) but also undoes what only ``older``'s line did.
+        """
+        sa, sb = self.resolve(a), self.resolve(b)
+        head, _, _ = self._head()
+        if head is None:
+            raise BadRevision("The current branch has no commits.")
+        recs, _, _ = self._history(head)
+        pos = {r.sha: i for i, r in enumerate(recs)}
+        if sa not in pos or sb not in pos:
+            raise BadRevision("The commit is not on the current branch.")
+        older, newer = (sa, sb) if pos[sa] >= pos[sb] else (sb, sa)
+        if older == newer:
+            return older, newer, True
+        by_sha = {r.sha: r for r in recs}
+        shallow = self._shallow()
+        seen = {newer}
+        stack = [newer]
+        while stack:  # bounded by the walked history (MAX_WALK commits)
+            sha = stack.pop()
+            if sha == older:
+                return older, newer, True
+            rec = by_sha.get(sha)
+            if rec is None or sha in shallow:
+                continue
+            for p in rec.parents:
+                if p not in seen and p in by_sha and pos[p] <= pos[older]:
+                    seen.add(p)
+                    stack.append(p)
+        return older, newer, False
+
+    def commit_time(self, sha: str) -> int | None:
+        """Committer time (epoch seconds) of a commit, None when unavailable."""
+        try:
+            c = self._obj(sha)
+        except (ValueError, *_CORRUPT):
+            return None
+        return int(c.commit_time) if isinstance(c, Commit) else None
+
     # -- diff
 
     def changed_paths(self, from_sha: str | None, to_sha: str) -> ChangeSet:

@@ -14,6 +14,7 @@ from app.api import (
     dependencies,
     diagnostics,
     exports,
+    git,
     instances,
     packages,
     release_check,
@@ -61,7 +62,7 @@ def create_app(paths: AppPaths | None = None, static: Path | None = None) -> Fas
     app = FastAPI(title="webMethods Explorer", version=__version__, lifespan=lifespan,
                   docs_url=None, redoc_url=None)
     routers = (
-        application, instances, packages, assets_api, search, release_check,
+        application, instances, packages, assets_api, search, release_check, git,
         dependencies, exports, settings, backups, scans, diagnostics,
     )
     for module in routers:

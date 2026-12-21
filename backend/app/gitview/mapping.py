@@ -348,6 +348,7 @@ def resolve(
     index: ScanIndex,
     single_package: str | None = None,
     is_asset_file: Callable[[str], bool] | None = None,
+    is_package: Callable[[str], bool] | None = None,
 ) -> MappedChanges:
     """Attach the last scan's assets, attribute Java sources and stray files, drop non-package folders.
 
@@ -358,7 +359,9 @@ def resolve(
       directory (changed, scanned or with a ``node.ndf`` in git), or become package-level changes.
     * Java sources go to the class's services (``class_owners``), else become package-level changes.
     * In multi-package mode a top-level folder the scan does not know and whose changes touch neither its
-      ``manifest.v3`` nor ``ns`` is not a package: its paths go to ``outside``.
+      ``manifest.v3`` nor ``ns`` (and lost no entity to an exact rename) is not a package: its paths go to
+      ``outside`` - unless ``is_package(<folder>)`` says git has its ``manifest.v3`` (typically in the ``to``
+      or the base tree), so a real package that was never scanned stays a package.
     """
     canon: dict[str, str] = {p.name: index.package_name(p.name) or p.name for p in mapped.packages}
     for e in mapped.entities:
@@ -434,10 +437,13 @@ def resolve(
     if single_package is None:
         for name in list(pkg_paths):
             known = name in index.packages
-            evidence = name in pkg_state or any(k[0] == name for k in entities) or any(
-                classify_path(p).in_ns or classify_path(p).is_manifest for p in pkg_paths[name]
+            evidence = (
+                name in pkg_state
+                or bool(renamed_away.get(name))
+                or any(k[0] == name for k in entities)
+                or any(classify_path(p).in_ns or classify_path(p).is_manifest for p in pkg_paths[name])
             )
-            if not known and not evidence:
+            if not known and not evidence and not (is_package is not None and is_package(name)):
                 outside.extend(pkg_paths.pop(name))
     pkg_scan = {
         n: (n in index.packages and not index.packages[n], index.packages.get(n, False))
