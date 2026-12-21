@@ -69,6 +69,25 @@ datas = [
 ]
 datas += collect_data_files("alembic")  # script templates etc.
 
+# Licence texts of bundled packages whose licence asks for the text to be shipped with the binary
+# (dulwich: Apache-2.0, used under Apache-2.0 of its dual licence; urllib3: MIT). They are taken from the
+# installed wheels' ``*.dist-info/licenses/`` and land in ``_internal/third_party_licenses/<package>/``.
+THIRD_PARTY_LICENSES = ("dulwich", "urllib3")
+
+
+def _license_files(dist_name):
+    import importlib.metadata
+
+    dist = importlib.metadata.distribution(dist_name)
+    found = [dist.locate_file(f) for f in dist.files or () if "licenses/" in str(f).replace("\\", "/")]
+    if not found:
+        raise SystemExit(f"No licence file found in the installed {dist_name} distribution")
+    return [(str(f), f"third_party_licenses/{dist_name}") for f in found]
+
+
+for _dist in THIRD_PARTY_LICENSES:
+    datas += _license_files(_dist)
+
 hiddenimports = []
 # Migration scripts are loaded from disk by Alembic, so their imports are invisible to analysis.
 hiddenimports += collect_submodules("app")

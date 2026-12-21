@@ -38,6 +38,27 @@ def test_spec_bundles_the_paths_the_code_expects():
     assert (MIGRATIONS_DIR / "versions").is_dir()
 
 
+def test_spec_ships_third_party_licence_texts():
+    """Run the spec's own licence collector (without PyInstaller) against the installed packages."""
+    import ast
+
+    source = (ROOT / "backend" / "pyinstaller.spec").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    wanted = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_license_files"]
+    wanted += [n for n in tree.body if isinstance(n, ast.Assign)
+               and any(getattr(t, "id", None) == "THIRD_PARTY_LICENSES" for t in n.targets)]
+    ns: dict = {}
+    exec(compile(ast.Module(body=wanted, type_ignores=[]), "pyinstaller.spec", "exec"), ns)  # noqa: S102
+    assert ns["THIRD_PARTY_LICENSES"] == ("dulwich", "urllib3")
+    for dist in ns["THIRD_PARTY_LICENSES"]:
+        files = ns["_license_files"](dist)
+        assert files and all(Path(src).is_file() and dst == f"third_party_licenses/{dist}" for src, dst in files)
+    dulwich_text = Path(ns["_license_files"]("dulwich")[0][0]).read_text(encoding="utf-8")
+    assert "Apache License" in dulwich_text
+    notice = (ROOT / "packaging" / "LICENSE.txt").read_text(encoding="utf-8")
+    assert "third_party_licenses" in notice
+
+
 def test_distribution_files_exist():
     for name in ("README.txt", "LICENSE.txt", "launcher.py"):
         assert (ROOT / "packaging" / name).is_file()
