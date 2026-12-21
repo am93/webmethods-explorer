@@ -14,6 +14,7 @@ import {
 import { pkgName } from "./stores/graphStore";
 import { selectionStore, useSelection } from "./stores/selectionStore";
 import { useThemeSync } from "./theme/themeStore";
+import TipOfTheDay from "./components/Tips/TipOfTheDay";
 
 const params = new URLSearchParams(window.location.search);
 const MOCK = params.has("mockGraph") || params.has("mockInventory");
@@ -137,5 +138,10 @@ function GraphPane() {
 export default function App() {
   useThemeSync();
   const releaseView = useReleaseViewProps();
-  return <AppLayout browser={<PackageBrowser />} graph={<GraphPane />} details={<EntityDetails />} {...releaseView} />;
+  return (
+    <>
+      <AppLayout browser={<PackageBrowser />} graph={<GraphPane />} details={<EntityDetails />} {...releaseView} />
+      <TipOfTheDay />
+    </>
+  );
 }
