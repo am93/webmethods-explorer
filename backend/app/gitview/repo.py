@@ -1,0 +1,759 @@
+"""Read-only git reader for the "Changes" view, built on dulwich (no git executable needed).
+
+Strictly read-only toward the repository: only refs, config, the ``shallow`` file and objects are read;
+nothing under ``.git`` is written (no index refresh, no object/pack writes, no lock files). Every
+:class:`GitRepository` must be closed (use it as a context manager) because dulwich keeps pack files open.
+
+Path conventions: every path returned by this module is POSIX-style and relative to the *scanned folder*
+(not to the repository root). The scanned folder's position inside the repository is ``prefix``.
+
+Design notes (see the feasibility report of the Changes tab):
+* dulwich's path-filtered walker drops merge commits and its rename detector reports bogus copies for
+  boilerplate-similar ``node.ndf`` files, so this module does its own parent walk and diffs with renames off.
+* A single commit is compared with its first parent (so a merge shows what it brought in); a true root commit
+  with the empty tree; a shallow-boundary commit (or one whose parent object is missing) is *not*
+  compared with the empty tree: it yields no changes and a warning instead of a misleading "everything added".
+* A range ``A..B`` is the net difference of the two trees (a change reverted inside the range disappears).
+"""
+
+from __future__ import annotations
+
+import glob
+import heapq
+import os
+import re
+import stat
+import threading
+import unicodedata
+from collections import OrderedDict
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta, timezone
+
+from dulwich.diff_tree import CHANGE_ADD, CHANGE_DELETE, CHANGE_MODIFY, tree_changes
+from dulwich.errors import NotGitRepository
+from dulwich.objects import Commit, Tree
+from dulwich.repo import InvalidWorktreeConfiguration, Repo, UnsupportedExtension, UnsupportedVersion
+
+MAX_WALK = 50_000  # commits read from HEAD at most; older history is reported as truncated
+DEFAULT_LIMIT = 200
+MAX_LIMIT = 1000
+_HISTORY_CACHE_SIZE = 4
+_MAX_MESSAGE = 4096  # bytes of each commit message kept for display/search
+
+_FULL_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+_ABBREV_SHA = re.compile(r"^[0-9a-f]{4,64}$")
+_AUTHOR = re.compile(rb"^(.*?)\s*<([^>]*)>")
+
+
+# --------------------------------------------------------------------------------------------- errors
+
+
+class GitViewError(Exception):
+    """Base error; ``code`` is a stable machine-readable reason."""
+
+    code = "git_error"
+
+
+class NotARepository(GitViewError):
+    code = "not_a_repo"
+
+
+class UnsupportedRepository(GitViewError):
+    """dulwich refuses the repository (unknown ``extensions.*`` key, format version, bad worktree config)."""
+
+    code = "unsupported_repo"
+
+
+class BadRevision(GitViewError):
+    code = "bad_revision"
+
+
+# --------------------------------------------------------------------------------------------- results
+
+
+@dataclass(frozen=True)
+class GitWarning:
+    code: str
+    message: str
+
+
+@dataclass(frozen=True)
+class RepoStatus:
+    is_repo: bool
+    prefix: str = ""  # scanned folder relative to the repository root, POSIX, "" = the root itself
+    head: str | None = None  # None for an unborn branch (empty repository)
+    branch: str | None = None  # short branch name, None when detached
+    detached: bool = False
+    shallow: bool = False
+    partial: bool = False
+    error: str | None = None  # GitViewError.code when is_repo is False
+    warnings: tuple[GitWarning, ...] = ()
+
+
+@dataclass(frozen=True)
+class CommitInfo:
+    sha: str
+    short: str
+    subject: str
+    body_first_line: str
+    author: str  # name only (no e-mail)
+    date: str  # author date, ISO 8601 with the author's UTC offset
+    parents: tuple[str, ...]  # as recorded in the commit (may name objects absent from a shallow clone)
+    touches_folder: bool | None  # tree of the scanned folder differs from the first parent; None = unknown
+    shallow: bool  # shallow-clone boundary: parents are not available locally
+
+
+@dataclass(frozen=True)
+class CommitPage:
+    items: tuple[CommitInfo, ...]
+    total: int  # matching commits in the (possibly truncated) walk
+    offset: int
+    has_more: bool
+    truncated: bool  # history walk stopped at MAX_WALK or at missing objects
+    warnings: tuple[GitWarning, ...] = ()
+
+
+@dataclass(frozen=True)
+class FileChange:
+    path: str  # relative to the scanned folder
+    status: str  # "added" | "modified" | "deleted"
+    old_sha: str | None
+    new_sha: str | None
+
+
+@dataclass(frozen=True)
+class ChangeSet:
+    from_sha: str | None  # base actually compared (first parent for a single commit; None = empty tree)
+    to_sha: str
+    changes: tuple[FileChange, ...]
+    complete: bool  # False when the diff could not be computed (shallow boundary, missing objects)
+    warnings: tuple[GitWarning, ...] = ()
+
+
+@dataclass(frozen=True)
+class _Rec:
+    sha: str
+    parents: tuple[str, ...]
+    commit_time: int
+    author_time: int
+    author_tz: int
+    author: str
+    email: str
+    message: str
+
+
+class _Missing(Exception):
+    """An object needed for the answer is not in the local object store (partial clone, corruption)."""
+
+
+_STATUS = {CHANGE_ADD: "added", CHANGE_DELETE: "deleted", CHANGE_MODIFY: "modified"}
+
+# Extensions that only matter to writers / fetchers; safe to ignore when reading existing objects.
+# dulwich refuses every extension it does not implement, which would reject e.g. partial clones made by git
+# versions that write ``extensions.partialClone``.
+_READ_SAFE_EXTENSIONS = frozenset({b"partialclone", b"preciousobjects", b"noop"})
+
+
+class _ReadOnlyRepo(Repo):
+    """dulwich Repo that tolerates read-irrelevant extensions (the edited config is never written back)."""
+
+    ignored_extensions: frozenset[bytes] = frozenset()
+
+    def get_config(self):  # type: ignore[override]
+        config = super().get_config()
+        try:
+            section = config[(b"extensions",)]
+        except KeyError:
+            return config
+        ignored = {name.lower() for name in list(section.keys()) if name.lower() in _READ_SAFE_EXTENSIONS}
+        for name in [n for n in list(section.keys()) if n.lower() in ignored]:
+            del section[name]
+        if ignored:
+            self.ignored_extensions = frozenset(ignored)
+        return config
+
+
+_history_cache: OrderedDict[tuple, tuple[tuple[_Rec, ...], bool, tuple[GitWarning, ...]]] = OrderedDict()
+_history_lock = threading.Lock()
+
+
+def _warn_shallow() -> GitWarning:
+    return GitWarning(
+        "shallow",
+        "The repository is a shallow clone: history is truncated and the oldest available commits "
+        "cannot be compared with their parents.",
+    )
+
+
+# --------------------------------------------------------------------------------------------- opening
+
+
+def open_repository(folder: str | os.PathLike[str]) -> GitRepository:
+    """Open the repository containing ``folder`` (searching parent directories), read-only.
+
+    Raises NotARepository / UnsupportedRepository. Use the result as a context manager.
+    """
+    real = os.path.realpath(os.fspath(folder))
+    if not os.path.isdir(real):
+        raise NotARepository("The folder does not exist.")
+    try:
+        repo = _ReadOnlyRepo.discover(real)
+    except NotGitRepository as exc:
+        raise NotARepository("The folder is not inside a git repository.") from exc
+    except (UnsupportedExtension, UnsupportedVersion, InvalidWorktreeConfiguration) as exc:
+        raise UnsupportedRepository(f"The git repository uses a feature that cannot be read: {exc}") from exc
+    except OSError as exc:
+        raise NotARepository("The git repository could not be read.") from exc
+    try:
+        if repo.bare:
+            raise NotARepository("The folder is inside a bare git repository (no working tree).")
+        top = os.path.realpath(repo.path)
+        try:
+            rel = os.path.relpath(real, top)
+        except ValueError as exc:  # different drives on Windows
+            raise NotARepository("The folder is not inside the repository's working tree.") from exc
+        if rel == os.pardir or rel.startswith(os.pardir + os.sep) or os.path.isabs(rel):
+            raise NotARepository("The folder is not inside the repository's working tree.")
+        parts = () if rel == os.curdir else tuple(rel.split(os.sep))
+        if ".git" in parts:
+            raise NotARepository("The folder is inside the .git directory.")
+        return GitRepository(repo, parts)
+    except BaseException:
+        repo.close()
+        raise
+
+
+def repo_status(folder: str | os.PathLike[str]) -> RepoStatus:
+    """Like ``open_repository(folder).status()`` but never raises for repository-level problems."""
+    try:
+        with open_repository(folder) as gr:
+            return gr.status()
+    except GitViewError as exc:
+        return RepoStatus(is_repo=False, error=exc.code, warnings=(GitWarning(exc.code, str(exc)),))
+
+
+# --------------------------------------------------------------------------------------------- repository
+
+
+class GitRepository:
+    def __init__(self, repo: _ReadOnlyRepo, folder_parts: tuple[str, ...]) -> None:
+        self._repo = repo
+        self._parts = folder_parts
+        self._prefix: bytes | None = None
+        self._prefix_warnings: tuple[GitWarning, ...] = ()
+        self._shallow_set: frozenset[str] | None = None
+
+    # -- lifecycle
+
+    def close(self) -> None:
+        self._repo.close()
+
+    def __enter__(self) -> GitRepository:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    # -- basic facts
+
+    def _head(self) -> tuple[str | None, str | None, bool]:
+        """(head sha, branch short name, detached)."""
+        try:
+            chain, sha = self._repo.refs.follow(b"HEAD")
+        except Exception:  # noqa: BLE001 - symref loop / unreadable ref: treat as unborn
+            return None, None, False
+        target = chain[-1] if chain else b"HEAD"
+        detached = target == b"HEAD"
+        branch = None
+        if not detached:
+            name = target.decode("utf-8", "replace")
+            branch = name.removeprefix("refs/heads/")
+        return (sha.decode("ascii") if sha else None), branch, detached
+
+    def _shallow(self) -> frozenset[str]:
+        """Shallow boundary commits. Read from the common dir too (linked worktrees keep it there)."""
+        if self._shallow_set is None:
+            out: set[str] = set()
+            for base in {self._repo.controldir(), self._repo.commondir()}:
+                try:
+                    with open(os.path.join(base, "shallow"), "rb") as f:
+                        for line in f:
+                            line = line.strip()
+                            if line:
+                                out.add(line.decode("ascii", "replace").lower())
+                except OSError:
+                    pass
+            self._shallow_set = frozenset(out)
+        return self._shallow_set
+
+    def _partial(self) -> bool:
+        if b"partialclone" in getattr(self._repo, "ignored_extensions", frozenset()):
+            return True
+        try:
+            config = self._repo.get_config()
+            for section in config.sections():
+                if len(section) == 2 and section[0] == b"remote":
+                    if config.get_boolean(section, b"promisor", False):
+                        return True
+        except Exception:  # noqa: BLE001 - unreadable config: fall back to the pack marker files
+            pass
+        pack_dir = os.path.join(self._repo.commondir(), "objects", "pack")
+        return bool(glob.glob(os.path.join(glob.escape(pack_dir), "*.promisor")))
+
+    def _obj(self, sha: str | bytes):
+        key = sha.encode("ascii") if isinstance(sha, str) else sha
+        try:
+            return self._repo.object_store[key]
+        except KeyError as exc:
+            raise _Missing(sha) from exc
+
+    @property
+    def prefix(self) -> str:
+        return self._resolve_prefix().decode("utf-8", "surrogateescape")
+
+    def _resolve_prefix(self) -> bytes:
+        """Scanned folder relative to the repo root, spelled as in the HEAD tree.
+
+        realpath does not normalise case (macOS/Windows) or Unicode form (macOS NFD), but tree lookups are
+        exact, so each component is matched case/Unicode-insensitively against HEAD when the exact name is
+        absent.
+        """
+        if self._prefix is not None:
+            return self._prefix
+        parts = [p.encode("utf-8", "surrogateescape") for p in self._parts]
+        warnings: list[GitWarning] = []
+        resolved: list[bytes] = []
+        head, _, _ = self._head()
+        tree_id: bytes | None = None
+        if head and parts:
+            try:
+                c = self._obj(head)
+                tree_id = c.tree if isinstance(c, Commit) else None
+            except _Missing:
+                tree_id = None
+        for i, name in enumerate(parts):
+            if tree_id is None:
+                resolved.extend(parts[i:])
+                break
+            try:
+                tree = self._obj(tree_id)
+            except _Missing:
+                resolved.extend(parts[i:])
+                break
+            if not isinstance(tree, Tree):
+                resolved.extend(parts[i:])
+                break
+            entry_name = name if name in tree else _match_insensitive(tree, name)
+            if entry_name is None:
+                warnings.append(
+                    GitWarning("folder_not_in_head", "The scanned folder is not part of the current commit.")
+                )
+                resolved.extend(parts[i:])
+                break
+            resolved.append(entry_name)
+            mode, sha = tree[entry_name]
+            tree_id = sha if stat.S_ISDIR(mode) else None
+        self._prefix = b"/".join(resolved)
+        self._prefix_warnings = tuple(warnings)
+        return self._prefix
+
+    def _prefix_tree(self, commit_sha: str) -> bytes | None:
+        """Tree id of the scanned folder in ``commit_sha`` (None if the folder is absent there)."""
+        c = self._obj(commit_sha)
+        if not isinstance(c, Commit):
+            raise BadRevision("Not a commit.")
+        tree_id = c.tree
+        prefix = self._resolve_prefix()
+        if not prefix:
+            return tree_id
+        for name in prefix.split(b"/"):
+            tree = self._obj(tree_id)
+            if not isinstance(tree, Tree) or name not in tree:
+                return None
+            mode, sha = tree[name]
+            if not stat.S_ISDIR(mode):
+                return None
+            tree_id = sha
+        return tree_id
+
+    def status(self) -> RepoStatus:
+        head, branch, detached = self._head()
+        prefix = self.prefix
+        shallow = bool(self._shallow())
+        partial = self._partial()
+        warnings = list(self._prefix_warnings)
+        if head is None:
+            warnings.append(GitWarning("no_commits", "The current branch has no commits yet."))
+        if shallow:
+            warnings.append(_warn_shallow())
+        if partial:
+            warnings.append(
+                GitWarning(
+                    "partial",
+                    "The repository is a partial clone: some objects are not available locally and are "
+                    "never downloaded.",
+                )
+            )
+        return RepoStatus(
+            is_repo=True,
+            prefix=prefix,
+            head=head,
+            branch=branch,
+            detached=detached,
+            shallow=shallow,
+            partial=partial,
+            warnings=tuple(warnings),
+        )
+
+    # -- history
+
+    def _history(self, head: str) -> tuple[tuple[_Rec, ...], bool, tuple[GitWarning, ...]]:
+        shallow = self._shallow()
+        key = (os.path.realpath(self._repo.commondir()), head, shallow, MAX_WALK)
+        with _history_lock:
+            hit = _history_cache.get(key)
+            if hit is not None:
+                _history_cache.move_to_end(key)
+                return hit
+        result = self._walk(head, shallow)
+        with _history_lock:
+            _history_cache[key] = result
+            _history_cache.move_to_end(key)
+            while len(_history_cache) > _HISTORY_CACHE_SIZE:
+                _history_cache.popitem(last=False)
+        return result
+
+    def _walk(
+        self, head: str, shallow: frozenset[str]
+    ) -> tuple[tuple[_Rec, ...], bool, tuple[GitWarning, ...]]:
+        """All commits reachable from HEAD (all parents), newest first, never a parent before its child.
+
+        Own walk on purpose: dulwich's path-filtered walker drops merge commits.
+        """
+        warnings: list[GitWarning] = []
+        missing = False
+        recs: dict[str, _Rec] = {}
+        heap: list[tuple[int, str, Commit]] = []
+        seen: set[str] = set()
+
+        def push(sha: str) -> None:
+            nonlocal missing
+            if sha in seen:
+                return
+            seen.add(sha)
+            try:
+                c = self._obj(sha)
+            except _Missing:
+                missing = True
+                return
+            if isinstance(c, Commit):
+                heapq.heappush(heap, (-c.commit_time, sha, c))
+
+        push(head)
+        while heap and len(recs) < MAX_WALK:
+            _, sha, c = heapq.heappop(heap)
+            rec = _record(sha, c)
+            recs[sha] = rec
+            if sha in shallow:
+                continue
+            for p in rec.parents:
+                push(p)
+        truncated = bool(heap)
+        if truncated:
+            warnings.append(
+                GitWarning(
+                    "history_truncated", f"Only the newest {MAX_WALK} commits of the branch are listed."
+                )
+            )
+        if missing:
+            truncated = True
+            warnings.append(
+                GitWarning(
+                    "missing_objects", "Some commits are not available locally; history is incomplete."
+                )
+            )
+
+        # Kahn's algorithm: a commit becomes ready when all its (walked) children were emitted;
+        # among ready commits the newest committer date wins, ties broken by sha (deterministic).
+        pending = dict.fromkeys(recs, 0)
+        for rec in recs.values():
+            if rec.sha in shallow:
+                continue
+            for p in set(rec.parents):
+                if p in pending:
+                    pending[p] += 1
+        ready = [(-r.commit_time, r.sha) for r in recs.values() if pending[r.sha] == 0]
+        heapq.heapify(ready)
+        ordered: list[_Rec] = []
+        while ready:
+            _, sha = heapq.heappop(ready)
+            rec = recs[sha]
+            ordered.append(rec)
+            if sha in shallow:
+                continue
+            for p in set(rec.parents):
+                if p in pending:
+                    pending[p] -= 1
+                    if pending[p] == 0:
+                        heapq.heappush(ready, (-recs[p].commit_time, p))
+        return tuple(ordered), truncated, tuple(warnings)
+
+    def _touches(self, rec: _Rec, cache: dict[str, bytes | None]) -> bool | None:
+        def tree_of(sha: str) -> bytes | None:
+            if sha not in cache:
+                cache[sha] = self._prefix_tree(sha)
+            return cache[sha]
+
+        if rec.sha in self._shallow():
+            return None
+        try:
+            mine = tree_of(rec.sha)
+            if not rec.parents:
+                return mine is not None
+            return mine != tree_of(rec.parents[0])
+        except (_Missing, BadRevision):
+            return None
+
+    def commits(
+        self,
+        limit: int = DEFAULT_LIMIT,
+        offset: int = 0,
+        *,
+        after: str | None = None,
+        text: str | None = None,
+        author: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        with_touches: bool = True,
+    ) -> CommitPage:
+        """Commits of the current branch (everything reachable from HEAD, merges included).
+
+        Order: newest committer date first, never a parent before its child. Filters apply before paging:
+        ``text`` = case-insensitive substring of the message or a sha prefix; ``author`` = substring of the
+        author name or e-mail; ``since``/``until`` = inclusive bounds on the author date (naive = UTC).
+        ``after`` = sha of the last commit already shown (cursor; overrides ``offset``).
+        """
+        limit = max(1, min(int(limit), MAX_LIMIT))
+        offset = max(0, int(offset))
+        head, _, _ = self._head()
+        shallow = self._shallow()
+        base_warnings = [_warn_shallow()] if shallow else []
+        if head is None:
+            return CommitPage(items=(), total=0, offset=0, has_more=False, truncated=False)
+        recs, truncated, walk_warnings = self._history(head)
+
+        needle = text.strip().casefold() if text and text.strip() else None
+        who = author.strip().casefold() if author and author.strip() else None
+        lo = _epoch(since)
+        hi = _epoch(until)
+
+        def keep(r: _Rec) -> bool:
+            if needle is not None and needle not in r.message.casefold() and not r.sha.startswith(needle):
+                return False
+            if who is not None and who not in r.author.casefold() and who not in r.email.casefold():
+                return False
+            if lo is not None and r.author_time < lo:
+                return False
+            if hi is not None and r.author_time > hi:
+                return False
+            return True
+
+        filtered = [r for r in recs if keep(r)]
+        if after is not None:
+            cursor = after.strip().lower()
+            idx = next((i for i, r in enumerate(filtered) if r.sha == cursor), None)
+            if idx is None:
+                raise BadRevision("Unknown cursor commit.")
+            offset = idx + 1
+        page = filtered[offset : offset + limit]
+        tree_cache: dict[str, bytes | None] = {}
+        items = tuple(
+            _info(r, self._touches(r, tree_cache) if with_touches else None, r.sha in shallow) for r in page
+        )
+        return CommitPage(
+            items=items,
+            total=len(filtered),
+            offset=offset,
+            has_more=offset + limit < len(filtered),
+            truncated=truncated,
+            warnings=tuple(base_warnings) + walk_warnings,
+        )
+
+    def resolve(self, rev: str) -> str:
+        """``HEAD``, a full sha, or an abbreviated sha unique on the current branch -> full commit sha."""
+        if not isinstance(rev, str):
+            raise BadRevision("Invalid revision.")
+        value = rev.strip()
+        if value == "HEAD":
+            head, _, _ = self._head()
+            if head is None:
+                raise BadRevision("The current branch has no commits.")
+            return head
+        value = value.lower()
+        if _FULL_SHA.match(value):
+            try:
+                obj = self._obj(value)
+            except _Missing as exc:
+                raise BadRevision("Unknown commit.") from exc
+            if not isinstance(obj, Commit):
+                raise BadRevision("Not a commit.")
+            return value
+        if not _ABBREV_SHA.match(value):
+            raise BadRevision("Invalid revision.")
+        head, _, _ = self._head()
+        if head is None:
+            raise BadRevision("Unknown commit.")
+        recs, _, _ = self._history(head)
+        matches = [r.sha for r in recs if r.sha.startswith(value)]
+        if len(matches) != 1:
+            raise BadRevision("Unknown commit." if not matches else "Ambiguous abbreviated commit id.")
+        return matches[0]
+
+    # -- diff
+
+    def changed_paths(self, from_sha: str | None, to_sha: str) -> ChangeSet:
+        """Files changed under the scanned folder (renames off).
+
+        ``from_sha`` None: the single commit ``to_sha`` against its first parent (root commit: against the
+        empty tree). Otherwise the net difference ``from_sha`` -> ``to_sha``.
+        """
+        to = self.resolve(to_sha)
+        self._resolve_prefix()
+        warnings: list[GitWarning] = list(self._prefix_warnings)
+        if from_sha is None:
+            to_obj = self._obj(to)
+            if to in self._shallow():
+                return ChangeSet(
+                    from_sha=None,
+                    to_sha=to,
+                    changes=(),
+                    complete=False,
+                    warnings=(
+                        *warnings,
+                        GitWarning(
+                            "shallow_boundary",
+                            "History is truncated at this commit (shallow clone); its parent is not "
+                            "available, so its changes cannot be shown.",
+                        ),
+                    ),
+                )
+            base = to_obj.parents[0].decode("ascii") if to_obj.parents else None
+        else:
+            base = self.resolve(from_sha)
+        try:
+            old_tree = self._prefix_tree(base) if base is not None else None
+            new_tree = self._prefix_tree(to)
+            changes: list[FileChange] = []
+            if old_tree != new_tree:
+                for ch in tree_changes(self._repo.object_store, old_tree, new_tree):
+                    status = _STATUS.get(ch.type)
+                    if status is None:  # unchanged / rename / copy cannot occur with renames off
+                        continue
+                    old = ch.old if ch.old is not None and ch.old.path is not None else None
+                    new = ch.new if ch.new is not None and ch.new.path is not None else None
+                    path = (new or old).path  # type: ignore[union-attr]
+                    changes.append(
+                        FileChange(
+                            path=path.decode("utf-8", "surrogateescape"),
+                            status=status,
+                            old_sha=old.sha.decode("ascii") if old is not None and old.sha else None,
+                            new_sha=new.sha.decode("ascii") if new is not None and new.sha else None,
+                        )
+                    )
+        except (_Missing, KeyError):
+            return ChangeSet(
+                from_sha=base,
+                to_sha=to,
+                changes=(),
+                complete=False,
+                warnings=(
+                    *warnings,
+                    GitWarning(
+                        "missing_objects",
+                        "Some objects needed for this comparison are not available locally "
+                        "(partial or shallow clone).",
+                    ),
+                ),
+            )
+        changes.sort(key=lambda c: c.path)
+        return ChangeSet(
+            from_sha=base, to_sha=to, changes=tuple(changes), complete=True, warnings=tuple(warnings)
+        )
+
+
+# --------------------------------------------------------------------------------------------- helpers
+
+
+def _match_insensitive(tree: Tree, name: bytes) -> bytes | None:
+    want = _fold(name)
+    hits = [e.path for e in tree.iteritems() if _fold(e.path) == want]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _fold(name: bytes) -> str:
+    return unicodedata.normalize("NFC", name.decode("utf-8", "surrogateescape")).casefold()
+
+
+def _epoch(value: datetime | None) -> float | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.timestamp()
+
+
+def _record(sha: str, c: Commit) -> _Rec:
+    m = _AUTHOR.match(c.author or b"")
+    name, email = (m.group(1), m.group(2)) if m else (c.author or b"", b"")
+    encoding = (c.encoding or b"utf-8").decode("ascii", "replace")
+    message = (c.message or b"")[:_MAX_MESSAGE]
+    try:
+        text = message.decode(encoding, "replace")
+    except LookupError:
+        text = message.decode("utf-8", "replace")
+    return _Rec(
+        sha=sha,
+        parents=tuple(p.decode("ascii") for p in c.parents),
+        commit_time=int(c.commit_time),
+        author_time=int(c.author_time),
+        author_tz=int(c.author_timezone),
+        author=name.decode("utf-8", "replace").strip(),
+        email=email.decode("utf-8", "replace").strip(),
+        message=text,
+    )
+
+
+def _split_message(message: str) -> tuple[str, str]:
+    lines = [ln.rstrip("\r") for ln in message.split("\n")]
+    subject: list[str] = []
+    i = 0
+    while i < len(lines) and not lines[i].strip():
+        i += 1
+    while i < len(lines) and lines[i].strip():
+        subject.append(lines[i].strip())
+        i += 1
+    body = next((ln.strip() for ln in lines[i:] if ln.strip()), "")
+    return " ".join(subject), body
+
+
+def _iso(epoch: int, tz_seconds: int) -> str:
+    try:
+        tz = timezone(timedelta(seconds=tz_seconds))
+    except ValueError:  # out-of-range offset in a broken commit
+        tz = UTC
+    return datetime.fromtimestamp(epoch, tz).isoformat()
+
+
+def _info(rec: _Rec, touches: bool | None, shallow: bool) -> CommitInfo:
+    subject, body = _split_message(rec.message)
+    return CommitInfo(
+        sha=rec.sha,
+        short=rec.sha[:7],
+        subject=subject,
+        body_first_line=body,
+        author=rec.author,
+        date=_iso(rec.author_time, rec.author_tz),
+        parents=rec.parents,
+        touches_folder=touches,
+        shallow=shallow,
+    )
