@@ -31,10 +31,10 @@ const RING: Record<Emphasis, string> = {
 
 /**
  * Reference packages get a thick accent border. Boxes are border-box, so the measured size (and ELK layout) is
- * unchanged; padding is reduced by the extra border width so the content does not move. Selection stays a ring
+ * unchanged; padding is reduced by the extra border width (left padding accounts for the 4px stripe set inline by packageStyle) so the content does not move. Selection stays a ring
  * with a gap, upstream/downstream keep their hue, dim keeps its fade.
  */
-const REF_BOX = "border-[3px] px-2 py-1.5";
+const REF_BOX = "border-[3px] py-1.5 pl-2.5 pr-2";
 const REF_RING: Record<Emphasis, string> = {
   none: "border-accent", selected: "border-accent ring-2 ring-accent ring-offset-2 ring-offset-surface",
   upstream: "border-amber-400", downstream: "border-emerald-400", dim: "border-accent",

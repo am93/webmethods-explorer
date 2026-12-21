@@ -84,7 +84,7 @@ describe("related-entity expansion (reference packages)", () => {
       .toEqual(["Ref>Dep:incoming", "Ref>Dep:outgoing"]);
   });
 
-  it("'>' on a reference opens all neighbours; without an adjacent reference it falls back to neighbours", async () => {
+  it("'>' on a reference opens its neighbours (other references only show its own related entities); without an adjacent reference it falls back to neighbours", async () => {
     const { relatedEntriesForToggle } = await import("./graphStore");
     expect(relatedEntriesForToggle(edges, "Ref", ["Ref"]).length).toBe(3);
     const far = [pe("Dep", "Far")];
