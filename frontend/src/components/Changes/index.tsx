@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { GitBranch } from "lucide-react";
 import { ApiError } from "../../api/http";
@@ -9,7 +10,8 @@ import { useSelection } from "../../stores/selectionStore";
 import { dialogStore } from "../Instances/dialogStore";
 import ChangesGraph from "./ChangesGraph";
 import CommitTree from "./CommitTree";
-import { errorText, useGitStatus } from "./useGit";
+import { errorText, gitKeys, useGitStatus } from "./useGit";
+import { useAppView } from "../ReleaseCheck/viewStore";
 
 /** Instance id used by `?mockGit=1` when no instance is selected (the mock ignores it). */
 const MOCK_IID = "inst-1";
@@ -59,11 +61,27 @@ function ChangesSplit({ instanceId, status }: { instanceId: string; status: GitS
   );
 }
 
+/**
+ * The view stays mounted while hidden; HEAD can move meanwhile (commit, checkout), so status and history are
+ * refetched each time it is shown again (not on its first showing: the queries just started then).
+ */
+function useRefetchOnShow(instanceId: string | null) {
+  const qc = useQueryClient();
+  const shown = useAppView() === "changes";
+  const wasShown = useRef(shown);
+  useEffect(() => {
+    const again = shown && !wasShown.current;
+    wasShown.current = shown;
+    if (again && instanceId) gitKeys.live(instanceId).forEach((queryKey) => void qc.invalidateQueries({ queryKey }));
+  }, [shown, instanceId, qc]);
+}
+
 /** The "Changes" view: which packages and entities a commit or a range of commits of the current branch changed. */
 export default function ChangesView() {
   const storeInstance = useSelection((s) => s.instanceId);
   const instanceId = storeInstance ?? (isMockGit() ? MOCK_IID : null);
   const status = useGitStatus(instanceId);
+  useRefetchOnShow(instanceId);
 
   if (!instanceId) return <Empty title="Select an instance in the explorer first." />;
   if (status.isLoading) return <Empty title="Reading the git repository…" />;

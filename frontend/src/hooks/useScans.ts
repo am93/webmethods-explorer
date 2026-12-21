@@ -29,7 +29,8 @@ export const useScans = (iid: string | null, opts: { limit?: number; offset?: nu
   });
 };
 
-/** After a scan ends, inventory views must refetch (packages, tree, search, ...). */
+/** After a scan ends, inventory views must refetch (packages, tree, search, ..., and the Changes view: its entities,
+ * edges and "last scan" come from the scan). */
 export function useInvalidateOnFinish(scan: ScanOut | undefined) {
   const qc = useQueryClient();
   const prev = useRef<{ id: string; active: boolean } | null>(null);
@@ -41,6 +42,7 @@ export function useInvalidateOnFinish(scan: ScanOut | undefined) {
     if (was && was.id === scan.id && was.active && !active) {
       void qc.invalidateQueries({ queryKey: ["inv"] });
       void qc.invalidateQueries({ queryKey: scanKeys.all });
+      void qc.invalidateQueries({ queryKey: ["git"] });
     }
   }, [scan, qc]);
 }

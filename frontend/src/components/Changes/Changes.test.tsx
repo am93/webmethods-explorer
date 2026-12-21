@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { vi } from "vitest";
 import ChangesView from "./index";
@@ -7,6 +7,10 @@ import { gitStore, orderRange, toChangesQuery, useCommitSelection } from "../../
 import { selectionStore } from "../../stores/selectionStore";
 import { MOCK_SHAS, mockGitApi } from "./mockGit";
 import type { GitStatusOut } from "../../api/gitTypes";
+import type { ScanOut } from "../../api/managementTypes";
+import { useInvalidateOnFinish } from "../../hooks/useScans";
+import { gitKeys } from "./useGit";
+import { viewStore } from "../ReleaseCheck/viewStore";
 
 const renderView = () =>
   render(
@@ -16,6 +20,7 @@ const renderView = () =>
   );
 
 beforeEach(() => {
+  viewStore.reset();
   gitStore.reset();
   selectionStore.reset();
 });
@@ -65,6 +70,27 @@ describe("gitStore", () => {
     expect(orderRange(list, { kind: "range", anchor: "n", head: "o" })).toEqual({ older: "o", newer: "n" });
     expect(orderRange(list, { kind: "range", anchor: "o", head: "n" })).toEqual({ older: "o", newer: "n" });
     expect(orderRange(list, { kind: "range", anchor: "x", head: "n" })).toEqual({ older: "x", newer: "n" });
+  });
+});
+
+describe("cache", () => {
+  test("a swapped range shares the changes cache entry; a single commit does not", () => {
+    expect(gitKeys.changes("i", "b", "a")).toEqual(gitKeys.changes("i", "a", "b"));
+    expect(gitKeys.changes("i", null, "a")).not.toEqual(gitKeys.changes("i", "a", "b"));
+    expect(gitKeys.changes("i", "a", "a")).toEqual(gitKeys.changes("i", null, "a"));
+  });
+
+  test("a scan that finishes invalidates the git queries", () => {
+    const qc = new QueryClient();
+    const spy = vi.spyOn(qc, "invalidateQueries");
+    const scan = (status: string) => ({ id: "s1", status }) as ScanOut;
+    const { rerender } = renderHook(({ s }) => useInvalidateOnFinish(s), {
+      initialProps: { s: scan("running") },
+      wrapper: ({ children }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>,
+    });
+    expect(spy).not.toHaveBeenCalled();
+    rerender({ s: scan("succeeded") });
+    expect(spy).toHaveBeenCalledWith({ queryKey: ["git"] });
   });
 });
 
@@ -152,6 +178,39 @@ describe("ChangesView", () => {
     renderView();
     expect(await screen.findByText("This instance has not been scanned yet")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open scans" })).toBeInTheDocument();
+  });
+
+  test("status and history are refetched each time the view is shown again (HEAD can move)", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      urls.push(url);
+      return new Response(JSON.stringify({ is_repo: false, error: "not_a_repo", message: null, warnings: [] }));
+    }));
+    selectionStore.setInstance("i1");
+    viewStore.set("changes");
+    renderView();
+    const statusCalls = () => urls.filter((u) => u.endsWith("/git/status")).length;
+    await waitFor(() => expect(statusCalls()).toBe(1));
+    act(() => viewStore.set("explorer"));
+    act(() => viewStore.set("changes"));
+    await waitFor(() => expect(statusCalls()).toBe(2));
+  });
+
+  test("an unknown instance (404) and a repository that went away (409 on the history)", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: "Instance not found" }), { status: 404 })));
+    selectionStore.setInstance("gone");
+    const v = renderView();
+    expect(await screen.findByText("The instance no longer exists.")).toBeInTheDocument();
+    v.unmount();
+    const ok = {
+      is_repo: true, error: null, message: null, prefix: "", head: null, branch: "main", detached: false, shallow: false, partial: false,
+      single_package: null, last_scan: { id: "s", kind: "full", status: "succeeded", ended_at: "2026-01-01T00:00:00Z" }, warnings: [],
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => (url.includes("/status")
+      ? new Response(JSON.stringify(ok))
+      : new Response(JSON.stringify({ detail: "Not a git repository" }), { status: 409 }))));
+    renderView();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the history: Not a git repository");
   });
 
   test("an instance not scanned from a folder, and a selection the backend rejects (422)", async () => {

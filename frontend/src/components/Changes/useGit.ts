@@ -11,7 +11,11 @@ export const gitKeys = {
   all: (iid: string) => ["git", iid] as const,
   status: (iid: string) => ["git", iid, "status"] as const,
   commits: (iid: string, f: CommitFilters) => ["git", iid, "commits", f.q.trim(), f.author.trim()] as const,
-  changes: (iid: string, from: string | null, to: string) => ["git", iid, "changes", from ?? "", to] as const,
+  /** Both ends sorted: the backend answers a range the same in either order, so a swapped range shares the entry. */
+  changes: (iid: string, from: string | null, to: string) =>
+    ["git", iid, "changes", ...(from && from !== to ? [from, to].sort() : ["", to])] as const,
+  /** What can move without a scan (HEAD, branch, new commits): refetched when the Changes view is shown again. */
+  live: (iid: string) => [gitKeys.status(iid), ["git", iid, "commits"] as const] as const,
 };
 
 /** 4xx answers (409 = no repo / not a folder instance, 422 = bad selection) are shown at once, never retried. */

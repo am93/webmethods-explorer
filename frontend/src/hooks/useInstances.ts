@@ -3,10 +3,14 @@ import { instancesApi } from "../api/instancesApi";
 import type { InstanceIn } from "../api/managementTypes";
 import { inventoryKeys } from "./useInventory";
 
-/** Instance list is shared with the inventory browser (same query key). */
+/** Instance list is shared with the inventory browser (same query key). An edited instance may point at another
+ * folder, so the Changes view (git status, history, changes) is refetched too. */
 function useRefreshInstances() {
   const qc = useQueryClient();
-  return () => qc.invalidateQueries({ queryKey: inventoryKeys.instances });
+  return () => Promise.all([
+    qc.invalidateQueries({ queryKey: inventoryKeys.instances }),
+    qc.invalidateQueries({ queryKey: ["git"] }),
+  ]);
 }
 
 export function useSaveInstance() {
