@@ -50,9 +50,25 @@ Many teams note each change in the flow's comment (`node_comment` in `node.ndf`)
     2026-01-15: jdoe: XYZ-1234: SME - description
 
 i.e. `date: user: TICKET: description`. This is **the team's own convention, not an Integration Server file format**:
-the server does not produce or validate it, and lines that do not match are simply ignored (the rest of the comment is
+the server does not produce or validate it, and lines that do not match are not change lines (the comment itself stays
 untouched). Per asset the app stores the **latest date** found and **all ticket numbers** (upper-cased, so `xyz-1234`
 and `XYZ-1234` are the same ticket).
+
+**Fallback for free-form comments.** Not everybody follows the convention, so the whole comment is also searched for
+free-form tickets:
+
+* A free-form ticket is **exactly three upper-case ASCII letters, a dash and 1 to 6 digits** (`TSK-1234`), as a token
+  of its own: not preceded by a letter, digit or underscore (`ABCTSK-12`, `xTSK-12` are not tickets) and not followed
+  by a letter or digit (`TSK-1234567`, `TSK-12AB` are not). Punctuation and spaces around it are fine: `(TSK-1234)`,
+  `[TSK-12]`, `TSK-1234:`, `TSK-1,TSK-2`, and a Jira link `https://.../browse/TSK-1234` counts too.
+* **Lower case is not matched** (`tsk-1234`), and neither are other shapes (`AB-12`, `ABCD-12`, `TSK-`, `TSK- 12`).
+  Those are only recognised on a well-formed change line, whose ticket may be any letters/digits prefix.
+* Dashes pasted from Word or Jira (en/em dash, non-breaking hyphen, minus sign, figure dash) count as `-`; non-breaking
+  and zero-width spaces count as spaces. Entities in `node.ndf` (`&#8211;`, CDATA) are decoded by the XML parser first.
+* Tickets of the change lines come first, then free-form ones not already listed, in order of appearance. Free-form
+  tickets stop being added once an asset has **200** distinct tickets (change-line tickets are never dropped).
+* *Last change* comes from the change lines only. Only when an asset has no well-formed change line, it is the latest
+  valid date (`YYYY-MM-DD`) written on a line that carries a free-form ticket (e.g. `2026-01-15 fixed TSK-1234`).
 
 * **Details**: the asset detail panel shows *Last change* and the ticket chips (*Tickets* shows `-` when the asset has
   none). The package detail panel lists **Change tickets**: the distinct tickets of the package's (non-removed)
@@ -67,7 +83,8 @@ and `XYZ-1234` are the same ticket).
   package-level seed (`ticket:<T>`). Only the assets carrying that ticket count as references of those packages, so
   the graph shows how the change's entities depend on each other and on others, not the whole packages.
 * **Existing data**: assets stored before this feature are filled by migration 0005 from the comment already stored as
-  their description (`asset.description`), so no rescan is needed. A rescan replaces an asset's tickets and date with
+  their description (`asset.description`), and the free-form tickets by migration 0007 (additive: it only adds missing
+  tickets and fills an empty *Last change*), so no rescan is needed. A rescan replaces an asset's tickets and date with
   what its comment says now.
 * **Known limits**: package coverage numbers stay package-wide.
 * If you add an asset to the graph *before* adding its ticket, its package is already a plain seed and the ticket restriction does not apply to that package (a plain package seed wins). Add the ticket first, or clear the graph and start from the ticket.

@@ -137,7 +137,7 @@ def test_migration_0006_creates_the_table_from_0005(client):
         c.execute(text("UPDATE alembic_version SET version_num = '0005'"))
     run_migrations(engine)
     with engine.connect() as c:
-        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0006"
+        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0007"
         cols = {r[1]: r for r in c.execute(text("PRAGMA table_info(ticket_pool)"))}
         assert set(cols) == {"instance_id", "ticket", "added_at"}
         assert cols["instance_id"][5] and cols["ticket"][5]  # composite primary key

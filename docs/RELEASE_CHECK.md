@@ -4,8 +4,8 @@ Release dependency check: before a ticket joins a release, find out whether it t
 entities that are already part of that release. The release is described by a **pool of reference tickets** (for
 example the 10 tickets currently in the release); you then enter a **new ticket** and the app compares the two.
 
-Tickets come from the change lines in a flow's `node_comment` (`2026-01-15: user: XYZ-1234: text`, see
-[LOCAL_FOLDER.md](LOCAL_FOLDER.md#change-tickets)); dependencies are the resolved dependencies of the scanned folder.
+Tickets come from a flow's `node_comment`: the change lines (`2026-01-15: user: XYZ-1234: text`) and, as a fallback,
+free-form tickets such as `TSK-1234` anywhere in the comment (see [LOCAL_FOLDER.md](LOCAL_FOLDER.md#change-tickets)); dependencies are the resolved dependencies of the scanned folder.
 The view is read-only: it never changes the scanned folder, and the only thing it stores is the pool (in the app's own
 database).
 
@@ -62,8 +62,9 @@ only highlight the package. With no findings the grayed-out pool is shown.
 
 * The result is only as good as the scan: dependencies the scanner cannot see (Java/C code, adapters, dynamic invokes)
   and unresolved references are not part of it.
-* Tickets exist only where the change lines in `node_comment` are maintained (the team's own convention). An entity
-  changed without a change line is invisible to the check.
+* Tickets exist only where `node_comment` names them: by the change-line convention (the team's own) **or** by the
+  free-form fallback (exactly three upper-case letters, a dash and 1 to 6 digits, e.g. `TSK-1234`). An entity changed
+  without either is invisible to the check; so is a free-form ticket of another shape (`AB-12`, `ABCD-12`, `tsk-12`).
 * The comparison is by **tickets**, not by release contents: the app does not know what is actually deployed.
 * Only **direct (one-hop)** dependencies are checked: new entity -> helper in a non-pool package -> pool entity is
   **not** reported (the helper's package is not a pool package, and the chain is not followed).
