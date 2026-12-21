@@ -2,7 +2,9 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardE
 import { FolderX, Info } from "lucide-react";
 import type { CommitOut, GitStatusOut } from "../../../api/gitTypes";
 import { gitStore, orderRange, useCommitFilters, useCommitSelection } from "../../../stores/gitStore";
-import { errorText, useGitCommits } from "../useGit";
+import { useQueryClient } from "@tanstack/react-query";
+import { ApiError } from "../../../api/http";
+import { errorText, gitKeys, useGitCommits } from "../useGit";
 import { computeLanes, laneColor, type LaneRow } from "./lanes";
 import { rangeCount, relativeDate, selectedShas, selectionSummary } from "./selection";
 
@@ -217,6 +219,13 @@ export default function CommitTree({ instanceId, status }: CommitTreeProps) {
   };
 
   const summary = selectionSummary(selection, rangeCount(items, selection, filtered));
+
+  // A failed later page (e.g. 422: the `after` cursor commit is gone after a rebase) keeps the loaded list and shows
+  // an inline error. Reload resets the query: pages and cursors are dropped and the history restarts at page 1.
+  const qc = useQueryClient();
+  const pageError = !!commits.error && items.length > 0;
+  const canRetry = commits.isFetchNextPageError && !(commits.error instanceof ApiError && commits.error.status === 422);
+  const reload = () => void qc.resetQueries({ queryKey: gitKeys.commits(instanceId, filters), exact: true });
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center gap-2 border-b border-line px-3 py-1.5 text-xs">
@@ -239,7 +248,7 @@ export default function CommitTree({ instanceId, status }: CommitTreeProps) {
       <div className="min-h-0 flex-1 overflow-auto">
         {commits.isLoading ? (
           <p role="status" className="p-3 text-xs text-muted">Loading commits…</p>
-        ) : commits.error ? (
+        ) : commits.error && items.length === 0 ? (
           <p role="alert" className="p-3 text-xs text-red-400">Could not read the history: {errorText(commits.error)}</p>
         ) : items.length === 0 ? (
           <p className="p-3 text-xs text-muted">{filtered ? "No commits match the filter." : "No commits."}</p>
@@ -284,7 +293,18 @@ export default function CommitTree({ instanceId, status }: CommitTreeProps) {
             {warnings.map((w, i) => <li key={`${i}-${w.code}`}>{w.message}</li>)}
           </ul>
         )}
-        {commits.hasNextPage && (
+        {pageError && (
+          <div role="alert" className="flex flex-wrap items-center gap-2 border-t border-line px-3 py-1.5 text-xs text-red-400">
+            <span className="min-w-0 flex-1">Could not load more commits: {errorText(commits.error)}</span>
+            {canRetry && (
+              <button onClick={() => void commits.fetchNextPage()} className="rounded border border-line px-2 py-0.5 text-ink hover:bg-line">
+                Retry
+              </button>
+            )}
+            <button onClick={reload} className="rounded border border-line px-2 py-0.5 text-ink hover:bg-line">Reload</button>
+          </div>
+        )}
+        {commits.hasNextPage && !pageError && (
           <button
             onClick={() => void commits.fetchNextPage()}
             disabled={commits.isFetchingNextPage}

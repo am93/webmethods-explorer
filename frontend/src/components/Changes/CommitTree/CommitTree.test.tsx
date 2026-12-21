@@ -276,6 +276,57 @@ describe("CommitTree", () => {
     expect(await screen.findByText("No commits match the filter.")).toBeInTheDocument();
   });
 
+  const pageStub = (later: (n: number) => Response) => {
+    const mk = (n: number, parent?: string): CommitOut => ({
+      sha: String(n).repeat(40).slice(0, 40), short: String(n).repeat(7), subject: `Commit ${n}`, body_first_line: "", author: "A",
+      date: "2026-12-01T00:00:00+00:00", parents: parent ? [parent] : [], is_merge: false, touches_folder: true, shallow: false,
+    });
+    const urls: string[] = [];
+    let laterCalls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      urls.push(url);
+      if (url.includes("after=")) return later(++laterCalls);
+      return new Response(JSON.stringify({ items: [mk(1, mk(2).sha)], total: 2, offset: 0, limit: 200, has_more: true, truncated: false, warnings: [] }));
+    }));
+    const page2 = () => new Response(JSON.stringify({ items: [mk(2)], total: 2, offset: 1, limit: 200, has_more: false, truncated: false, warnings: [] }));
+    return { urls, page2, firstPages: () => urls.filter((u) => !u.includes("after=")).length };
+  };
+
+  test("a failed later page (422 stale cursor) keeps the list; Reload restarts from page 1 without the cursor", async () => {
+    window.history.replaceState(null, "", "/");
+    const stub = pageStub((n) => (n === 1
+      ? new Response(JSON.stringify({ detail: "Unknown cursor commit." }), { status: 422 })
+      : stub.page2()));
+    renderTree();
+    const list = await screen.findByRole("listbox", { name: "Commits" });
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not load more commits: Unknown cursor commit.");
+    expect(within(list).getAllByRole("option")).toHaveLength(1); // the loaded list stays
+    expect(screen.queryByText(/Could not read the history/)).not.toBeInTheDocument();
+    expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument(); // a 422 is not retried
+    expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+    expect(stub.firstPages()).toBe(1);
+    fireEvent.click(within(alert).getByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(stub.firstPages()).toBe(2)); // page 1 again, no `after`
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(stub.urls.filter((u) => u.includes("after="))).toHaveLength(1); // the stale cursor was dropped, not re-sent
+    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(2));
+  });
+
+  test("a later page failing with a server error can be retried", async () => {
+    window.history.replaceState(null, "", "/");
+    const stub = pageStub((n) => (n <= 2 ? new Response(JSON.stringify({ detail: "Boom" }), { status: 500 }) : stub.page2()));
+    renderTree();
+    await screen.findByRole("listbox", { name: "Commits" });
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    const alert = await screen.findByRole("alert", {}, { timeout: 4000 }); // the hook retries a 5xx once
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(2));
+    expect(stub.firstPages()).toBe(1);
+  }, 10000);
+
   test("Load more fetches the next page; truncated history and warnings are shown", async () => {
     window.history.replaceState(null, "", "/");
     const mk = (n: number, parent?: string): CommitOut => ({
