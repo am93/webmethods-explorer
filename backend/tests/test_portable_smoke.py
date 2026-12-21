@@ -34,6 +34,7 @@ def test_spec_bundles_the_paths_the_code_expects():
     assert '"static"' in spec  # app.portable.paths.static_dir -> _MEIPASS/static
     assert "build_info.json" in spec  # app.version._build_info -> _MEIPASS/build_info.json
     assert 'name="WebMethodsExplorer"' in spec
+    assert 'collect_submodules("dulwich")' in spec  # app.gitview reads git repos with dulwich
     assert (MIGRATIONS_DIR / "versions").is_dir()
 
 

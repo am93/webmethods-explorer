@@ -4,3 +4,6 @@ sqlalchemy>=2.1.10
 alembic>=1.20.1
 pydantic>=2.7
 pydantic-settings>=2.16.4
+# Pure-Python git reader for the Changes view (Apache-2.0 OR GPL-2.0+, used under Apache-2.0).
+# No git executable is needed; the optional Rust/C speedups are used when a wheel exists.
+dulwich>=1.2,<2

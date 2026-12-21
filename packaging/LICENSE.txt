@@ -6,7 +6,8 @@ maintainers replace this file, no permission is granted to redistribute or
 modify this software beyond use by the party that received it.
 
 This distribution bundles third-party components (Python, FastAPI, Starlette,
-Uvicorn, SQLAlchemy, Alembic, Pydantic, React and others), each under its own
-license (mostly MIT/BSD/Apache-2.0/PSF). Their license texts are available in the
-respective upstream packages; PyInstaller bundles are subject to PyInstaller's
+Uvicorn, SQLAlchemy, Alembic, Pydantic, dulwich, urllib3, React and others), each
+under its own license (mostly MIT/BSD/Apache-2.0/PSF; dulwich is dual-licensed
+Apache-2.0 OR GPL-2.0-or-later and is used here under Apache-2.0). Their license
+texts are available in the respective upstream packages; PyInstaller bundles are subject to PyInstaller's
 bootloader exception (GPL-2.0 with exception permitting use for any program).
