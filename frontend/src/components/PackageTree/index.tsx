@@ -4,7 +4,7 @@ import { X, ArrowDown, ArrowUp, ChevronRight, Copy, Eye, Folder, FolderOpen, Lay
 import { inventoryApi } from "../../api/inventoryApi";
 import type { AssetOut } from "../../api/inventoryTypes";
 import { inventoryKeys, useInstances, usePackages } from "../../hooks/useInventory";
-import { addPackageToGraph, addTicketToGraph } from "./addPackage";
+import { addPackageToGraph, addTicketEntitiesToGraph, addTicketToGraph } from "./addPackage";
 import {
   SORT_LABEL, STATUS_LABEL, defaultPackageView, filterSortPackages,
   type PackageViewState, type SortKey, type StatusFilter,
@@ -57,6 +57,7 @@ function PackageTree({ instanceId, ticket }: { instanceId: string; ticket: strin
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [entitiesBusy, setEntitiesBusy] = useState(false);
   const [scrollTop, setScrollTop] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
   const groupRef = useRef(groupByType);
@@ -282,6 +283,19 @@ function PackageTree({ instanceId, ticket }: { instanceId: string; ticket: strin
             className="flex w-full items-center justify-center gap-1 rounded border border-accent/60 bg-accent/20 px-2 py-0.5 text-xs text-ink hover:bg-accent/25"
           >
             <Plus size={12} aria-hidden /> Add all packages with this ticket to graph
+          </button>
+          <button
+            disabled={entitiesBusy}
+            onClick={() => {
+              setEntitiesBusy(true);
+              void addTicketEntitiesToGraph(instanceId, ticket)
+                .then(setNotice)
+                .finally(() => setEntitiesBusy(false));
+            }}
+            title={`Put every entity with ${ticketLabel} on the graph at entity level (By asset view)`}
+            className="mt-1 flex w-full items-center justify-center gap-1 rounded border border-accent/60 bg-accent/20 px-2 py-0.5 text-xs text-ink hover:bg-accent/25 disabled:cursor-wait disabled:opacity-60"
+          >
+            <Plus size={12} aria-hidden /> Add all entities with this ticket to graph
           </button>
         </div>
       )}

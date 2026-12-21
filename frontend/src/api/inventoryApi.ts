@@ -54,6 +54,8 @@ const realApi: InventoryApi = {
   search: (q) => get(`/api/search?${buildSearchParams(q)}`),
   problemAssets: (iid, pkg, limit) =>
     get(`/api/instances/${enc(iid)}/assets?with_errors=true&package=${enc(pkg)}&limit=${limit}&offset=0`),
+  ticketAssets: (iid, ticket, limit, offset) =>
+    get(`/api/instances/${enc(iid)}/assets?limit=${limit}&offset=${offset}${ticketParam(ticket)}`),
   assetTypes: (iid) => get(`/api/instances/${enc(iid)}/asset-types`),
   dependencies: (id, dir) => get(`/api/dependencies/assets/${enc(id)}/${dir}?depth=1`),
 };

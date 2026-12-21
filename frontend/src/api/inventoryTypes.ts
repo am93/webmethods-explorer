@@ -140,5 +140,7 @@ export interface InventoryApi {
   assetTypes(instanceId: string): Promise<AssetTypeCount[]>;
   /** Assets of one package with an extraction problem or incomplete dependency information. */
   problemAssets(instanceId: string, pkg: string, limit: number): Promise<Page<AssetOut>>;
+  /** One page (max 500) of the non-removed assets with that ticket across all packages, ordered by package and name. */
+  ticketAssets(instanceId: string, ticket: string, limit: number, offset: number): Promise<Page<AssetOut>>;
   dependencies(id: string, direction: "outgoing" | "incoming"): Promise<DependencyList>;
 }

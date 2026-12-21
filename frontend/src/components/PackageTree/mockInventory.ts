@@ -157,6 +157,10 @@ export const mockInventoryApi: InventoryApi = {
     );
     return { items: hits.slice(0, limit), total: hits.length, limit, offset: 0 };
   },
+  ticketAssets: async (_i, ticket, limit, offset) => {
+    const hits = MOCK_ASSETS.filter((a) => hasTicket(a, ticket));
+    return { items: hits.slice(offset, offset + limit), total: hits.length, limit, offset };
+  },
   assetTypes: async () => {
     const m = new Map<string, number>();
     for (const a of MOCK_ASSETS) m.set(a.asset_type, (m.get(a.asset_type) ?? 0) + 1);

@@ -186,3 +186,15 @@ test("mock inventory: package tickets are distinct, counted per entity and natur
   });
   expect((await mockInventoryApi.packageTickets("inst-1", "NoSuchPkg")).tickets).toEqual([]);
 });
+
+test("the entities button appears with the Ticket filter and adds the ticket's entities to the graph", async () => {
+  renderBrowser();
+  await screen.findByRole("treeitem", { name: /OrderPkg/ });
+  const label = "Add all entities with this ticket to graph";
+  expect(screen.queryByRole("button", { name: label })).toBeNull();
+  fireEvent.change(screen.getByLabelText("Ticket"), { target: { value: "xyz-1234" } });
+  fireEvent.click(await screen.findByRole("button", { name: label }));
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/Ticket XYZ-1234: \d+ entities added to the graph\./));
+  expect(selectionStore.getState().addRequest?.assetIds.length).toBeGreaterThan(0);
+  expect(selectionStore.getState().addRequest?.assetIds.some((i) => i.startsWith("ticket:"))).toBe(false);
+});

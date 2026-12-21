@@ -115,7 +115,7 @@ function GraphPane() {
         {empty && !MOCK ? (
           <div className="p-4 text-sm text-muted">
             {seeds.view === "package"
-              ? "Right-click a package and choose \u201cAdd package to graph\u201d, or enter a ticket number in the Ticket filter and choose \u201cAdd all packages with this ticket to graph\u201d. Packages are shown with the packages they depend on and the packages that depend on them."
+              ? "Right-click a package and choose \u201cAdd package to graph\u201d, or enter a ticket number in the Ticket filter and choose \u201cAdd all packages with this ticket to graph\u201d (or \u201cAdd all entities with this ticket to graph\u201d for the entity level). Packages are shown with the packages they depend on and the packages that depend on them."
               : "Add assets from the tree (double-click, or right-click \u2192 Add to graph)."}
           </div>
         ) : (
