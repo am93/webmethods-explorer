@@ -169,30 +169,64 @@ export async function layoutChanges(nodes: ChangeNodeSpec[], edges: ChangeEdgeSp
 }
 
 /**
- * Fallback when the ELK layout fails: entities stacked inside their package, every package in a grid, no routes
- * (edges are then drawn straight).
+ * Above these sizes the ELK layout (on the main thread) takes seconds or minutes (measured: 150 entities in open
+ * packages with 300 edges ~24 s; 600 closed packages with 600 edges ~14 s), so the graph uses the simple layout.
+ */
+export const ELK_MAX_NODES = 150;
+export const ELK_MAX_EDGES = 150;
+/** Open packages (compound nodes) cost much more per edge. */
+export const ELK_MAX_EDGES_NESTED = 80;
+
+/** Can this model get the ELK layout in about a second or less? */
+export function fitsElk(nodes: ChangeNodeSpec[], edges: ChangeEdgeSpec[]): boolean {
+  const nested = nodes.some((n) => n.parent);
+  return nodes.length <= ELK_MAX_NODES && edges.length <= (nested ? ELK_MAX_EDGES_NESTED : ELK_MAX_EDGES);
+}
+
+/** Open packages with more entities than this get them in a grid (else a column) in the simple layout. */
+const STACK_MAX = 6;
+
+/**
+ * Layout without ELK (linear time; used for large graphs and when ELK fails): entities in a column or a grid
+ * inside their package, every package in a grid, no routes (edges are then drawn straight).
  */
 export function simpleChangeLayout(nodes: ChangeNodeSpec[]): ChangeLayout {
   const out: ChangeLayout = { pos: {}, size: {}, routes: {}, order: [] };
+  const kidsOf = new Map<string, ChangeNodeSpec[]>();
+  for (const n of nodes) {
+    if (!n.parent) continue;
+    const list = kidsOf.get(n.parent);
+    if (list) list.push(n);
+    else kidsOf.set(n.parent, [n]);
+  }
   const top = nodes.filter((n) => !n.parent);
   for (const p of top) {
-    const kids = nodes.filter((n) => n.parent === p.id);
+    const kids = kidsOf.get(p.id) ?? [];
     if (!p.expanded) {
       out.size[p.id] = leafSize(p);
       continue;
     }
-    let y = HEADER_H;
-    let w = packageWidth(p);
-    for (const k of kids) {
-      out.pos[k.id] = { x: PAD, y };
-      out.size[k.id] = leafSize(k);
-      y += ENT_H + 12;
-      w = Math.max(w, out.size[k.id].width + 2 * PAD);
+    const items = kids.map((k) => ({ id: k.id, size: leafSize(k) }));
+    for (const it of items) out.size[it.id] = it.size;
+    if (items.length <= STACK_MAX) {
+      let y = HEADER_H;
+      for (const it of items) {
+        out.pos[it.id] = { x: PAD, y };
+        y += it.size.height + 12;
+      }
+    } else {
+      Object.assign(out.pos, gridLayout(items, { x: PAD, y: HEADER_H }));
     }
-    out.size[p.id] = { width: w, height: y - 12 + PAD };
+    let w = packageWidth(p);
+    let h = HEADER_H;
+    for (const it of items) {
+      w = Math.max(w, out.pos[it.id].x + it.size.width + PAD);
+      h = Math.max(h, out.pos[it.id].y + it.size.height + PAD);
+    }
+    out.size[p.id] = { width: w, height: h };
   }
   Object.assign(out.pos, gridLayout(top.map((n) => ({ id: n.id, size: out.size[n.id] })), { x: 0, y: 0 }));
-  out.order = nodes.map((n) => n.id);
+  out.order = top.flatMap((p) => [p.id, ...(kidsOf.get(p.id) ?? []).map((k) => k.id)]);
   return out;
 }
 

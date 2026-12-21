@@ -37,10 +37,10 @@ export default function ChangesList({ changes, selectedId, onFocus, onOpen }: Ch
         {changes.packages.map((p) => (
           <li key={p.id} className="flex flex-col">
             <button data-item={p.id} aria-pressed={p.id === selectedId} aria-label={packageLabel(p)} onClick={() => onFocus(p.id)}
-              className={`${ROW} font-medium ${rowState(p.id === selectedId)}`}>
+              className={`group ${ROW} font-medium ${rowState(p.id === selectedId)}`}>
               <Package size={13} aria-hidden className="shrink-0 text-accent" />
               <span className="truncate" title={p.name}>{p.name}</span>
-              <span aria-hidden className="ml-auto shrink-0 text-[10px] font-normal text-muted">
+              <span aria-hidden className={`ml-auto shrink-0 text-[10px] font-normal ${p.id === selectedId ? "" : "text-muted group-hover:text-ink"}`}>
                 {PACKAGE_STATE_LABEL[p.state].toLowerCase()} · {p.change_count}
               </span>
             </button>
@@ -54,7 +54,7 @@ export default function ChangesList({ changes, selectedId, onFocus, onOpen }: Ch
                     <li key={id} className="flex min-w-0 items-center">
                       <button data-item={id} aria-pressed={id === selectedId} aria-label={entityLabel(e)} onClick={() => onFocus(id)}
                         title={`${e.qualified_name}${ghost ? ` (${ghost})` : ""}`}
-                        className={`${ROW} ${rowState(id === selectedId)} ${e.ghost ? "opacity-70" : ""}`}>
+                        className={`${ROW} ${rowState(id === selectedId)}`}>
                         <AssetTypeIcon type={e.type} size={12} />
                         <span className={`truncate ${e.ghost ? "italic" : ""} ${e.state === "deleted" ? "line-through" : ""}`}>{e.name}</span>
                         <span className="ml-auto" />

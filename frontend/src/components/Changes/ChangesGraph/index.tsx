@@ -39,7 +39,7 @@ const scanDate = (iso: string | undefined) => {
 function Header({ changes, status }: { changes: ChangesOut; status: GitStatusOut }) {
   const t = changes.totals;
   const warnings = mergedWarnings(changes, status);
-  const scan = changes.last_scan ?? status.last_scan;
+  const scan = changes.last_scan;
   return (
     <div className="flex flex-col gap-1.5 border-b border-line px-3 py-2 text-xs">
       <p role="status" className="text-ink">
@@ -48,10 +48,11 @@ function Header({ changes, status }: { changes: ChangesOut; status: GitStatusOut
       </p>
       <p className="flex items-center gap-1.5 text-[11px] text-muted">
         <Info size={12} aria-hidden className="shrink-0" />
-        <span>
-          Dependencies are taken from the last scan, not from the selected commit.
-          {scan && <> Last scan: {scanDate(scan.ended_at)}.</>}
-        </span>
+        {scan ? (
+          <span>Dependencies are taken from the last scan, not from the selected commit. Last scan: {scanDate(scan.ended_at)}.</span>
+        ) : (
+          <span>No finished scan: dependencies cannot be shown, and changed entities are shown as ghosts.</span>
+        )}
       </p>
       {(warnings.length > 0 || changes.truncated || !changes.complete) && (
         <ul aria-label="Warnings" className="flex flex-col gap-0.5 rounded border border-amber-500/40 bg-amber-500/10 p-1.5 text-[11px] text-amber-300">
@@ -86,6 +87,11 @@ function ChangesBody({ changes, status, mode, onMode, expanded, setExpanded }: B
   const selectedId = sel?.changes === changes ? sel.id : null;
   const [focus, setFocus] = useState<{ id: string; n: number } | null>(null);
   const openInExplorer = useOpenInExplorer();
+  // The graph is fitted into view on a new result, a mode change and Expand / Collapse all; opening or closing
+  // one package keeps the user's pan and zoom.
+  const [fit, setFit] = useState({ changes, n: 0 });
+  if (fit.changes !== changes) setFit({ changes, n: fit.n + 1 });
+  const refit = () => setFit((f) => ({ ...f, n: f.n + 1 }));
 
   const model = useMemo(() => buildModel(changes, mode, expanded), [changes, mode, expanded]);
   const onSelect = useCallback((id: string | null) => setSel(id ? { changes, id } : null), [changes]);
@@ -123,14 +129,14 @@ function ChangesBody({ changes, status, mode, onMode, expanded, setExpanded }: B
       <div className="flex flex-wrap items-center gap-2 border-b border-line px-2 py-1 text-xs">
         <div role="group" aria-label="Graph view" className="flex items-center gap-1">
           {MODES.map((m) => (
-            <button key={m.id} aria-pressed={mode === m.id} title={m.hint} onClick={() => onMode(m.id)}
+            <button key={m.id} aria-pressed={mode === m.id} title={m.hint} onClick={() => { if (m.id !== mode) { onMode(m.id); refit(); } }}
               className={`${btn} ${mode === m.id ? "bg-accent/25 text-ink" : "text-muted hover:bg-line hover:text-ink"}`}>
               {m.label}
             </button>
           ))}
         </div>
         {mode === "package" && expandable.length > 0 && (
-          <button onClick={() => setExpanded(() => (allOpen ? new Set() : new Set(expandable)))}
+          <button onClick={() => { setExpanded(() => (allOpen ? new Set() : new Set(expandable))); refit(); }}
             className={`${btn} border border-line text-muted hover:bg-line hover:text-ink`}>
             {allOpen ? "Collapse all" : "Expand all"}
           </button>
@@ -143,10 +149,10 @@ function ChangesBody({ changes, status, mode, onMode, expanded, setExpanded }: B
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="min-h-0 flex-1">
-            <ChangesFlow model={model} mode={mode} selectedId={selectedId} onSelect={onSelect} onToggle={onToggle} focus={focus}
+            <ChangesFlow model={model} mode={mode} selectedId={selectedId} onSelect={onSelect} onToggle={onToggle} onOpen={openInExplorer} focus={focus} fitKey={fit.n}
               label={`Changes graph of ${rangeText(changes)}`} />
           </div>
-          <ChangesLegend />
+          <ChangesLegend mode={mode} />
         </div>
         <aside aria-label="Changed items" className="w-64 shrink-0 border-l border-line bg-panel">
           <ChangesList changes={changes} selectedId={selectedId} onFocus={onFocus} onOpen={openInExplorer} />

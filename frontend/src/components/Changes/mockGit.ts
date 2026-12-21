@@ -3,11 +3,12 @@ import type {
   ChangeEntityOut, ChangePackageOut, ChangesOut, CommitOut, CommitPageOut, EntityEdgeOut, EntityState, GitApi, GitStatusOut,
   GitWarning, PackageEdgeOut, ScanRef,
 } from "../../api/gitTypes";
+import { syntheticChanges } from "./ChangesGraph/fixture";
 
 /**
  * `?mockGit=1`: a canned repository for the Changes view. Entity asset ids are those of `?mockInventory=1`
  * (PackageTree/mockInventory.ts), so the details panel works when both are set. `?mockGit=norepo` answers a folder
- * that is not a git repository, `?mockGit=noscan` a repository without a scan.
+ * that is not a git repository, `?mockGit=noscan` a repository without a scan, `?mockGit=big` 2000 changed entities.
  *
  * History (newest first, topological): a merge of a side line (s1, s2) into the main line (c5 <- docs <- c4), a commit
  * that does not touch the scanned folder (docs), and enough old commits to need a second page at a small `limit`.
@@ -213,6 +214,18 @@ function buildChanges(from: string | undefined, to: string): ChangesOut {
 
 const delay = <T,>(v: T) => new Promise<T>((r) => setTimeout(() => r(v), 50));
 
+/**
+ * `?mockGit=big`: every selection changed 2000 entities (the backend's cap) in 40 packages, each package a chain of
+ * dependencies plus 60 between packages: for checking that large graphs stay responsive.
+ */
+function bigChanges(): ChangesOut {
+  const base = syntheticChanges(40, 50);
+  const edges: [string, string][] = [];
+  for (const p of base.packages) for (let i = 1; i < p.entities.length; i++) edges.push([p.entities[i - 1], p.entities[i]]);
+  for (let i = 0; i < 60; i++) edges.push([base.packages[i % 40].entities[i % 50], base.packages[(i * 7 + 3) % 40].entities[(i * 3) % 50]]);
+  return { ...syntheticChanges(40, 50, edges.filter(([a, b]) => a !== b)), warnings: [STALE] };
+}
+
 export const mockGitApi: GitApi = {
   async status() {
     const m = mode();
@@ -250,6 +263,7 @@ export const mockGitApi: GitApi = {
   async changes(_iid, q) {
     if (mode() === "norepo") throw new ApiError(409, "Not a git repository");
     const out = buildChanges(q.from, q.to);
+    if (mode() === "big") return delay(bigChanges());
     if (mode() === "noscan") {
       return delay<ChangesOut>({
         ...out, last_scan: null, entity_edges: [], package_edges: [],

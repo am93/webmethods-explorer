@@ -1,9 +1,7 @@
 import { createContext, memo, useContext, type KeyboardEvent, type MouseEvent } from "react";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
-import { ChevronDown, ChevronRight, Package } from "lucide-react";
+import { ChevronDown, ChevronRight, ExternalLink, Package } from "lucide-react";
 import type { EntityState, PackageState } from "../../../api/gitTypes";
-import { useTheme } from "../../../theme/themeStore";
-import { packageStyle } from "../../DependencyGraph/graphStyle";
 import { AssetTypeIcon } from "../../PackageTree/assetIcon";
 import { canExpand, entityLabel, ENTITY_STATE_LABEL, ghostReason, packageLabel, packageSummary, PACKAGE_STATE_LABEL, type ChangeNodeSpec } from "./model";
 
@@ -15,28 +13,37 @@ export interface ChangeGraphActions {
   select: (id: string) => void;
   /** Open or close a package (package view only). */
   toggle: (pkg: string) => void;
+  /** Open an entity (asset id of the last scan) in the explorer. */
+  open: (assetId: string) => void;
 }
-export const ChangeGraphActionsContext = createContext<ChangeGraphActions>({ select: () => {}, toggle: () => {} });
+export const ChangeGraphActionsContext = createContext<ChangeGraphActions>({ select: () => {}, toggle: () => {}, open: () => {} });
 
-/** Border per package state: modified = the accent, added = green, deleted = red and dashed. */
+/**
+ * Border per package state: modified = the accent, added = green, deleted = red and dashed. The theme's status
+ * shades are used (their contrast on the canvas is checked in theme/contrastPairs.ts); the hashed package colour of
+ * the explorer is not used here, so the border is the only colour of a package box.
+ */
 export const PACKAGE_STATE_CLASS: Record<PackageState, string> = {
   modified: "border-accent",
   added: "border-emerald-400",
   deleted: "border-dashed border-red-400",
 };
 
-/** State badge colours of entities (and the legend). */
+/** State badge colours of entities (and the legend): text and wash pairs checked in theme/contrastPairs.ts. */
 export const ENTITY_BADGE_CLASS: Record<EntityState, string> = {
-  modified: "bg-accent/20 text-accent",
-  added: "bg-emerald-500/15 text-emerald-500",
-  deleted: "bg-red-500/15 text-red-500",
-  renamed: "bg-violet-500/15 text-violet-500",
+  modified: "bg-accent/10 text-accent",
+  added: "bg-emerald-500/10 text-emerald-400",
+  deleted: "bg-red-500/10 text-red-400",
+  renamed: "bg-orange-500/10 text-orange-300",
 };
 
 export function StateBadge({ state }: { state: EntityState }) {
   return (
-    <span aria-hidden className={`shrink-0 rounded px-1 text-[9px] font-semibold uppercase tracking-wide ${ENTITY_BADGE_CLASS[state]}`}>
-      {ENTITY_STATE_LABEL[state]}
+    // Opaque (the wash over its own surface): same contrast on hovered and selected rows (theme/contrastPairs.ts).
+    <span aria-hidden className="shrink-0 rounded bg-surface">
+      <span className={`block rounded px-1 text-[9px] font-semibold uppercase tracking-wide ${ENTITY_BADGE_CLASS[state]}`}>
+        {ENTITY_STATE_LABEL[state]}
+      </span>
     </span>
   );
 }
@@ -69,7 +76,6 @@ export const ChangePackageNode = memo(function ChangePackageNode({ data }: NodeP
   const { spec, selected, mode } = data;
   const p = spec.pkg;
   const { select, toggle } = useContext(ChangeGraphActionsContext);
-  const { tokens } = useTheme();
   const toggleable = mode === "package" && canExpand(p);
   const open = spec.expanded;
   const onToggle = (e: MouseEvent) => { e.stopPropagation(); toggle(p.name); };
@@ -88,9 +94,8 @@ export const ChangePackageNode = memo(function ChangePackageNode({ data }: NodeP
       onClick={(e) => { e.stopPropagation(); select(p.id); }}
       onDoubleClick={toggleable ? onToggle : undefined}
       onKeyDown={activate(() => (toggleable ? toggle(p.name) : select(p.id)))}
-      style={{ ...packageStyle(p.name, tokens), ...(open ? { backgroundImage: "none" } : {}) }}
-      className={`h-full w-full cursor-pointer rounded-md border-2 text-xs text-ink ${PACKAGE_STATE_CLASS[p.state]} ${
-        open ? "bg-panel/40" : "bg-panel hover:bg-line"} ${FOCUS} ${selected ? SELECTED : ""}`}
+      className={`h-full w-full cursor-pointer rounded-md border-2 bg-panel text-xs text-ink ${PACKAGE_STATE_CLASS[p.state]} ${
+        open ? "" : "hover:bg-line/40"} ${FOCUS} ${selected ? SELECTED : ""}`}
     >
       <Handles />
       <div className="flex flex-col gap-0.5 px-2 py-1.5" style={open ? { height: 38 } : undefined}>
@@ -124,42 +129,59 @@ export const ChangePackageNode = memo(function ChangePackageNode({ data }: NodeP
   );
 });
 
-/** A changed entity inside its package. Ghosts (deleted, or not in the last scan) are dashed and faded. */
+/**
+ * A changed entity inside its package. Ghosts (deleted, or not in the last scan) have a dashed border and muted,
+ * italic text (no fading, so their text keeps its contrast). Double-click, or the button shown while it is
+ * selected, opens a scanned entity in the explorer.
+ */
 export const ChangeEntityNode = memo(function ChangeEntityNode({ data }: NodeProps<ChangeFlowNode>) {
   const { spec, selected } = data;
   const e = spec.entity!;
-  const { select } = useContext(ChangeGraphActionsContext);
-  const { tokens } = useTheme();
+  const { select, open } = useContext(ChangeGraphActionsContext);
   const ghost = ghostReason(e);
   const sub = e.renamed_from
     ? `from ${e.renamed_from.package === e.package ? "" : `${e.renamed_from.package} `}${e.renamed_from.qualified_name}`
     : `${e.type ?? (ghost ? "not scanned" : "unknown type")} · ${e.qualified_name}`;
+  const assetId = e.asset_id;
   return (
-    <div
-      data-testid="change-entity"
-      data-state={e.state}
-      data-ghost={e.ghost || undefined}
-      data-selected={selected || undefined}
-      role="button"
-      tabIndex={0}
-      aria-label={entityLabel(e)}
-      aria-pressed={selected}
-      title={`${e.package}: ${e.qualified_name}\n${ENTITY_STATE_LABEL[e.state]}${ghost ? ` (${ghost})` : ""}${e.paths.length ? `\n${e.paths.join("\n")}` : ""}`}
-      onClick={(ev) => { ev.stopPropagation(); select(e.id); }}
-      onDoubleClick={(ev) => ev.stopPropagation()}
-      onKeyDown={activate(() => select(e.id))}
-      style={e.ghost ? { opacity: Math.max(+tokens.dimOpacity, 0.55) } : undefined}
-      className={`flex h-full w-full cursor-pointer flex-col justify-center gap-0.5 rounded-md bg-surface px-2 py-1 text-xs text-ink hover:bg-line ${
-        e.ghost ? "border border-dashed border-muted" : "border border-line"} ${FOCUS} ${selected ? SELECTED : ""}`}
-    >
-      <Handles />
-      <div className="flex min-w-0 items-center gap-1.5">
-        <AssetTypeIcon type={e.type} size={13} />
-        <span className={`truncate ${e.state === "deleted" ? "line-through" : ""}`} title={e.qualified_name}>{e.name}</span>
-        <span className="ml-auto" />
-        <StateBadge state={e.state} />
+    <div className="relative h-full w-full">
+      <div
+        data-testid="change-entity"
+        data-state={e.state}
+        data-ghost={e.ghost || undefined}
+        data-selected={selected || undefined}
+        role="button"
+        tabIndex={0}
+        aria-label={entityLabel(e)}
+        aria-pressed={selected}
+        title={`${e.package}: ${e.qualified_name}\n${ENTITY_STATE_LABEL[e.state]}${ghost ? ` (${ghost})` : ""}${
+          assetId ? "\nDouble-click to open it in the explorer" : ""}${e.paths.length ? `\n${e.paths.join("\n")}` : ""}`}
+        onClick={(ev) => { ev.stopPropagation(); select(e.id); }}
+        onDoubleClick={(ev) => { ev.stopPropagation(); if (assetId) open(assetId); }}
+        onKeyDown={activate(() => select(e.id))}
+        className={`flex h-full w-full cursor-pointer flex-col justify-center gap-0.5 rounded-md bg-surface px-2 py-1 text-xs hover:bg-line/40 ${
+          e.ghost ? "border border-dashed border-muted text-muted" : "border border-line text-ink"} ${FOCUS} ${selected ? SELECTED : ""}`}
+      >
+        <Handles />
+        <div className="flex min-w-0 items-center gap-1.5">
+          <AssetTypeIcon type={e.type} size={13} />
+          <span className={`truncate ${e.ghost ? "italic" : ""} ${e.state === "deleted" ? "line-through" : ""}`} title={e.qualified_name}>{e.name}</span>
+          <span className="ml-auto" />
+          <StateBadge state={e.state} />
+        </div>
+        <div aria-hidden className="truncate pl-[19px] text-[10px] text-muted">{sub}</div>
       </div>
-      <div aria-hidden className="truncate pl-[19px] text-[10px] text-muted">{sub}</div>
+      {selected && assetId && (
+        <button
+          onClick={(ev) => { ev.stopPropagation(); open(assetId); }}
+          onDoubleClick={(ev) => ev.stopPropagation()}
+          aria-label={`Open ${e.qualified_name} in explorer`}
+          title="Open in the explorer"
+          className="nodrag absolute -right-2 -top-2.5 flex items-center gap-1 rounded border border-line bg-panel px-1 py-px text-[10px] text-ink shadow hover:bg-line"
+        >
+          <ExternalLink size={10} aria-hidden /> Open
+        </button>
+      )}
     </div>
   );
 });

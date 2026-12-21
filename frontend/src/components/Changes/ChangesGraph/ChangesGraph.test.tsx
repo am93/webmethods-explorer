@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { vi } from "vitest";
 import type { GitStatusOut } from "../../../api/gitTypes";
 import type { CommitSelection } from "../../../stores/gitStore";
 import { selectionStore } from "../../../stores/selectionStore";
@@ -8,6 +9,7 @@ import { MOCK_SHAS, mockGitApi } from "../mockGit";
 import ChangesGraph from "./index";
 import { absoluteRect, layoutBounds, layoutChanges, simpleChangeLayout, viewportFor } from "./layout";
 import { buildModel, edgeTitle, mergedWarnings, packageSummary } from "./model";
+import { syntheticChanges } from "./fixture";
 
 const S = MOCK_SHAS;
 const commit = (sha: string): CommitSelection => ({ kind: "commit", sha });
@@ -20,7 +22,10 @@ beforeEach(() => {
   viewStore.reset();
   selectionStore.reset();
 });
-afterEach(() => window.history.replaceState(null, "", "/"));
+afterEach(() => {
+  window.history.replaceState(null, "", "/");
+  vi.restoreAllMocks();
+});
 
 function renderGraph(selection: CommitSelection) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -77,6 +82,22 @@ describe("model", () => {
     const withStatus = mergedWarnings(ch, { ...status, warnings: [{ code: "shallow", message: "Shallow clone" }, ch.warnings[0]] });
     expect(withStatus.map((w) => w.code)).toEqual(["scan_may_be_stale", "shallow"]);
   });
+});
+
+test("model: edges between an open and a closed package, both directions", () => {
+  const a = (i: number) => `ent:Pkg000/ns0:svc000${i}`;
+  const b = (i: number) => `ent:Pkg001/ns1:svc000${i}`;
+  const ch = syntheticChanges(2, 2, [[a(0), b(0)], [a(1), b(0)], [b(1), a(0)], [b(0), b(1)]]);
+  const m = buildModel(ch, "package", new Set(["Pkg000"]));
+  const ids = m.edges.map((e) => `${e.id} ${e.pairs}`).sort();
+  // open -> closed: one edge per open entity; closed -> open: the closed package to the entity; inside the closed
+  // package: nothing.
+  expect(ids).toEqual([`${a(0)}->pkg:Pkg001 1`, `${a(1)}->pkg:Pkg001 1`, `pkg:Pkg001->${a(0)} 1`]);
+  expect(m.edges.every((e) => !e.entityLevel)).toBe(true);
+  const other = buildModel(ch, "package", new Set(["Pkg001"]));
+  expect(other.edges.map((e) => `${e.id} ${e.pairs}`).sort()).toEqual([
+    `${b(0)}->${b(1)} 1`, `${b(1)}->pkg:Pkg000 1`, `pkg:Pkg000->${b(0)} 2`,
+  ]);
 });
 
 describe("layout", () => {
@@ -198,5 +219,53 @@ describe("ChangesGraph", () => {
     select(range(S.s1, S.c5));
     expect(await within(await screen.findByRole("list", { name: "Warnings" })).findByText(/not an ancestor/)).toBeInTheDocument();
     await graphNode(/^Package OrderPkg, modified, 1 change/);
+  });
+  test("truncated results: warnings, the generic truncated line and 'n more not shown' in the list", async () => {
+    const base = await mockGitApi.changes("i", { from: S.c5, to: S.c1 });
+    const order = base.packages.find((p) => p.name === "OrderPkg")!;
+    const data = {
+      ...base, truncated: true,
+      warnings: [...base.warnings, { code: "too_many_entities", message: "Only the first 2000 changed entities are shown." }],
+      packages: base.packages.map((p) => (p === order ? { ...p, entity_count: p.entities.length + 7 } : p)),
+    };
+    vi.spyOn(mockGitApi, "changes").mockResolvedValue(data);
+    renderGraph(commit(S.c1));
+    const warnings = await screen.findByRole("list", { name: "Warnings" });
+    expect(within(warnings).getByText(/Only the first 2000 changed entities/)).toBeInTheDocument();
+    expect(within(warnings).queryByText(/The result was truncated/)).toBeNull(); // the too_many warning says it
+    expect(screen.getByText("7 more changed entities not shown (result truncated)")).toBeInTheDocument();
+
+    vi.spyOn(mockGitApi, "changes").mockResolvedValue({ ...base, truncated: true });
+    renderGraph(commit(S.c2));
+    expect(await screen.findByText("The result was truncated: not every change is shown.")).toBeInTheDocument();
+  });
+
+  test("no finished scan: the banner says dependencies cannot be shown", async () => {
+    const base = await mockGitApi.changes("i", { to: S.c1 });
+    vi.spyOn(mockGitApi, "changes").mockResolvedValue({ ...base, last_scan: null });
+    renderGraph(commit(S.c1));
+    expect(await screen.findByText(/No finished scan: dependencies cannot be shown/)).toBeInTheDocument();
+    expect(screen.queryByText(/Dependencies are taken from the last scan/)).toBeNull();
+  });
+
+  test("double-click on a scanned entity or its Open button opens it in the explorer; the legend follows the mode", async () => {
+    renderGraph(commit(S.c1));
+    const legend = await screen.findByRole("group", { name: "Changes graph legend" });
+    expect(within(legend).getByText(/Double-click a package/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "By entity" }));
+    await waitFor(() => expect(within(legend).queryByText(/Double-click a package/)).toBeNull());
+    expect(within(legend).getByText(/Numbers on arrows: dependencies between the two entities/)).toBeInTheDocument();
+
+    const node = await graphNode(/^Entity orders\.api:cancelOrder/);
+    viewStore.set("changes");
+    fireEvent.doubleClick(node);
+    expect(viewStore.get()).toBe("explorer");
+    expect(selectionStore.getState().selectedAssetIds).toEqual(["OrderPkg/orders.api:cancelOrder"]);
+
+    viewStore.set("changes");
+    fireEvent.click(node);
+    const graph = screen.getByTestId("changes-graph");
+    fireEvent.click(await within(graph).findByRole("button", { name: "Open orders.api:cancelOrder in explorer" }));
+    expect(viewStore.get()).toBe("explorer");
   });
 });

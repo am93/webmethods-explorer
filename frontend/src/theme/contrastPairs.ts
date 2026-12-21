@@ -52,6 +52,17 @@ export function pairsFor(t: Theme): Pair[] {
     add(`text-ink on hover:bg-line over ${gn}`, k.ink, over(k.line, g, 1), TEXT);
     add(`strikethrough result: text-muted on hover:bg-line/40 over ${gn}`, k.muted, over(k.line, g, 0.4), TEXT);
   }
+  // Changes graph (Changes/ChangesGraph): entity state badges (ENTITY_BADGE_CLASS) are opaque (the wash over an
+  // own bg-surface), so they read the same on every row or node ground; ghost entities are muted, not faded, on
+  // the node (bg-surface, hover:bg-line/40); package borders (PACKAGE_STATE_CLASS) are UI boundaries on the canvas.
+  const badges = [["accent", "accent"], ["emerald-400", "emerald-500"], ["red-400", "red-500"], ["orange-300", "orange-500"]] as const;
+  for (const [fg, wash] of badges) add(`changes badge text-${fg} on bg-${wash}/10 over surface`, k[fg], over(k[wash], k.surface, 0.1), TEXT);
+  add("changes ghost text-muted on node bg-surface", k.muted, k.surface, TEXT);
+  add("changes ghost text-muted on node hover:bg-line/40", k.muted, over(k.line, k.surface, 0.4), TEXT);
+  add("changes package subtitle text-muted on hover:bg-line/40 over panel", k.muted, over(k.line, k.panel, 0.4), TEXT);
+  for (const b of ["accent", "emerald-400", "red-400"] as const) {
+    for (const [gn, g] of Object.entries({ surface: k.surface, panel: k.panel })) add(`changes package border-${b} on ${gn}`, k[b], g, UI);
+  }
   add("text-surface on bg-accent (solid button)", k.surface, k.accent, TEXT);
   add("edge label: text-muted on label background (surface)", k.muted, k.surface, TEXT);
   add("coverage bar emerald-400 vs track (line)", k["emerald-400"], k.line, 1.5);
