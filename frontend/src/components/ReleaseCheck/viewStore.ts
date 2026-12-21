@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
-/** Top-level view of the app: the dependency explorer (default) or the release check. */
-export type AppView = "explorer" | "release";
+/** Top-level view of the app: the dependency explorer (default), the release check or the git changes. */
+export type AppView = "explorer" | "release" | "changes";
 
 let view: AppView = "explorer";
 const listeners = new Set<() => void>();

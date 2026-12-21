@@ -32,7 +32,7 @@ afterEach(() => {
 
 const tab = (name: string) => screen.getByRole("tab", { name });
 
-test("the header view toggle is a keyboard-accessible tablist controlling two panels", () => {
+test("the header view toggle is a keyboard-accessible tablist controlling three panels", () => {
   renderApp();
   const explorer = tab("Explorer");
   const release = tab("Release check");
@@ -55,7 +55,22 @@ test("the header view toggle is a keyboard-accessible tablist controlling two pa
   expect(explorer).toHaveFocus();
   expect(releasePanel).toHaveAttribute("hidden");
   fireEvent.keyDown(explorer, { key: "End" });
+  const changes = tab("Changes");
+  expect(changes).toHaveAttribute("aria-selected", "true");
+  expect(changes).toHaveFocus();
+  expect(document.getElementById(changes.getAttribute("aria-controls")!)).not.toHaveAttribute("hidden");
+  expect(releasePanel).toHaveAttribute("hidden");
+  expect(document.getElementById(explorer.getAttribute("aria-controls")!)).toHaveAttribute("hidden");
+  fireEvent.keyDown(changes, { key: "ArrowLeft" });
   expect(release).toHaveAttribute("aria-selected", "true");
+  fireEvent.keyDown(release, { key: "Home" });
+  expect(explorer).toHaveAttribute("aria-selected", "true");
+});
+
+test("the Changes view is not mounted (no git request) until it is first shown", () => {
+  renderApp();
+  fireEvent.click(tab("Release check"));
+  expect(urls.some((u) => u.includes("/git/"))).toBe(false);
 });
 
 test("switching to the release check and back keeps the explorer's graph seeds and view", () => {

@@ -36,17 +36,26 @@ export interface AppLayoutProps {
   browser: ReactNode;
   graph: ReactNode;
   details: ReactNode;
-  /** Optional header control next to the title (the "Explorer | Release check" view toggle). */
+  /** Optional header control next to the title (the "Explorer | Release check | Changes" view toggle). */
   viewToggle?: ReactNode;
   /**
-   * Optional second top-level view. The explorer panels stay mounted (hidden) while it is shown, so their state
-   * (graph seeds, selection, expanded tree) survives switching back.
+   * Optional other top-level views. The explorer panels stay mounted (hidden) while one of them is shown, so their
+   * state (graph seeds, selection, expanded tree) survives switching back.
    */
-  altView?: { show: boolean; panelId: string; labelledBy: string; content: ReactNode; explorerPanelId: string; explorerLabelledBy: string };
+  altViews?: { explorerPanelId: string; explorerLabelledBy: string; views: AltView[] };
 }
 
-export default function AppLayout({ browser, graph, details, viewToggle, altView }: AppLayoutProps) {
+export interface AltView {
+  key: string;
+  show: boolean;
+  panelId: string;
+  labelledBy: string;
+  content: ReactNode;
+}
+
+export default function AppLayout({ browser, graph, details, viewToggle, altViews }: AppLayoutProps) {
   const [about, setAbout] = useState(false);
+  const altShown = altViews?.views.some((v) => v.show) ?? false;
   return (
     <div className="relative flex h-full flex-col">
       <header className="flex h-11 items-center gap-2 border-b border-line bg-panel px-3">
@@ -73,10 +82,10 @@ export default function AppLayout({ browser, graph, details, viewToggle, altView
       <ManagementDialogs />
       <div
         className="flex min-h-0 flex-1"
-        id={altView?.explorerPanelId}
-        role={altView ? "tabpanel" : undefined}
-        aria-labelledby={altView?.explorerLabelledBy}
-        hidden={altView?.show || undefined}
+        id={altViews?.explorerPanelId}
+        role={altViews ? "tabpanel" : undefined}
+        aria-labelledby={altViews?.explorerLabelledBy}
+        hidden={altShown || undefined}
       >
         <Group orientation="horizontal" className="flex-1">
           <Panel defaultSize="22%" minSize="14%" className="flex flex-col bg-panel">
@@ -95,11 +104,11 @@ export default function AppLayout({ browser, graph, details, viewToggle, altView
           </Panel>
         </Group>
       </div>
-      {altView && (
-        <div id={altView.panelId} role="tabpanel" aria-labelledby={altView.labelledBy} hidden={!altView.show} className="min-h-0 flex-1">
-          {altView.content}
+      {altViews?.views.map((v) => (
+        <div key={v.key} id={v.panelId} role="tabpanel" aria-labelledby={v.labelledBy} hidden={!v.show} className="min-h-0 flex-1">
+          {v.content}
         </div>
-      )}
+      ))}
     </div>
   );
 }

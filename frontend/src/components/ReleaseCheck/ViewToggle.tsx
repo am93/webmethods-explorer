@@ -4,12 +4,13 @@ import { viewStore, useAppView, type AppView } from "./viewStore";
 const VIEWS: { id: AppView; label: string }[] = [
   { id: "explorer", label: "Explorer" },
   { id: "release", label: "Release check" },
+  { id: "changes", label: "Changes" },
 ];
 
 export const viewTabId = (v: AppView) => `view-tab-${v}`;
 export const viewPanelId = (v: AppView) => `view-panel-${v}`;
 
-/** Header tablist "Explorer | Release check" (arrow keys / Home / End move and activate; roving tabindex). */
+/** Header tablist "Explorer | Release check | Changes" (arrow keys / Home / End move and activate; roving tabindex). */
 export default function ViewToggle() {
   const view = useAppView();
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
