@@ -9,7 +9,7 @@ Documentation:
 https://.../API_getAccountChannelsList
 
 History:
-2026-12-07: jdoe: XYZ-1234: Example change description
+2026-01-15: jdoe: XYZ-1234: Example change description
 ```
 
 A change line = `date : username : ticket : description`. For each such line: remember the **latest date** found in the file and **all ticket numbers**. Then: (1) find packages and child entities by ticket number (whole name). In the side view only packages with that ticket appear; when expanded, only the entities with that ticket appear. (2) An option adds all packages that correspond to a ticket to the graph view (as reference); added this way only the entities with this ticket are considered as reference.
@@ -17,7 +17,7 @@ A change line = `date : username : ticket : description`. For each such line: re
 ## Global Constraints
 
 - The app is **read-only**: never modify the IS or the scanned folder. Never store, log or expose passwords (see `backend/app/security.py`, `docs/SECURITY.md`; keep every new endpoint behind the existing request guard, no new CORS).
-- Work in `/Users/devuser/Dev/wm-depends` on the current branch `feature/change-tickets`; commit each task (message ends with the two trailer lines below). **Never push, never run the release workflow.** Never commit `frontend/tsconfig.tsbuildinfo`.
+- Work in `<repo>` on the current branch `feature/change-tickets`; commit each task (message ends with the two trailer lines below). **Never push, never run the release workflow.** Never commit `frontend/tsconfig.tsbuildinfo`.
 - Commit trailer lines (exact): `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>` and `Claude-Session: https://claude.ai/code/session_0188upJ64rB3SYTpwUSwcXkx`.
 - Processes on ports 8000/8001 belong to someone else: do not touch them. If you start the app use another port (e.g. 8319) and a throwaway `WM_EXPLORER_HOME` under `/private/tmp/claude-501/s/322408197292/scratchpad/`; stop only what you started.
 - Backend checks (run in `backend/`): `.venv/bin/ruff check .` (E501 limit 110) and `.venv/bin/pytest -q -p no:cacheprovider` (baseline: 202 passed, 1 skipped). Frontend checks (in `frontend/`): `npx tsc -b && npm run lint && npx vitest run && npm run build` (baseline 147 tests). Do not pass `--silent` to lint.
@@ -33,7 +33,7 @@ A change line = `date : username : ticket : description`. For each such line: re
 - `parse_change_log(text: str | None) -> ChangeInfo` with `ChangeInfo(last_date: date | None, tickets: list[str])`.
   - A change line matches `YYYY-MM-DD` `:` username `:` ticket `:` (then the description, which is not needed). Whitespace around the colons is optional. Username = 1-64 chars without `:` or newline, trimmed, non-empty. Ticket = `[A-Za-z][A-Za-z0-9]*-\d+`, **normalised to upper case**. The date must be a real calendar date (invalid dates: the line is ignored). The pattern may start anywhere on a line (not necessarily column 0) but the date must not be preceded by a digit.
   - `last_date` = the maximum date of all matching lines; `tickets` = unique tickets in order of first appearance. No match -> `ChangeInfo(None, [])`. `None`/empty text -> same.
-  - Example: the line `2026-12-07: jdoe: XYZ-1234: Example change description` gives date 2026-12-07, ticket `XYZ-1234`. Two lines (2026-01-05 XYZ-1, 2026-03-01 XYZ-2) give 2026-03-01 and [XYZ-1, XYZ-2]. A URL such as `https://x/pages/24247566481/API_get:foo: bar` must NOT match.
+  - Example: the line `2026-01-15: jdoe: XYZ-1234: Example change description` gives date 2026-01-15, ticket `XYZ-1234`. Two lines (2026-01-05 XYZ-1, 2026-03-01 XYZ-2) give 2026-03-01 and [XYZ-1, XYZ-2]. A URL such as `https://x/pages/24247566481/API_get:foo: bar` must NOT match.
 - Storage: column `asset.last_change_date` (Date, nullable) and table `asset_ticket(asset_id FK -> asset.id ON DELETE CASCADE, instance_id, ticket, PRIMARY KEY (asset_id, ticket), index (instance_id, ticket))`. Model class `AssetTicket`. Migration `0005` creates both and **backfills** from `asset.description` for non-removed and removed assets, in keyset pages (the 0004 migration is the pattern), no whole-table load.
 - Scan: when an asset is inserted or updated from a scan (`ra.description`), set `last_change_date` and replace its ticket rows. Unchanged assets are not touched. Soft-removed assets keep their rows (all reads filter `removed_at IS NULL`).
 - API: `AssetOut` (and thus `AssetDetail`, search and list results) gets `last_change_date: date | None` and `tickets: list[str]` (sorted). No N+1 queries on list pages (batch-load tickets for the page).

@@ -47,7 +47,7 @@ Qualified name: `ns/acm/api/pub/apiTemplate` -> `acm.api.pub:apiTemplate`.
 ## Change tickets
 Many teams note each change in the flow's comment (`node_comment` in `node.ndf`). The scanner reads **change lines** of the form
 
-    2026-12-07: jdoe: XYZ-1234: SME - description
+    2026-01-15: jdoe: XYZ-1234: SME - description
 
 i.e. `date: user: TICKET: description`. This is **the team's own convention, not an Integration Server file format**:
 the server does not produce or validate it, and lines that do not match are simply ignored (the rest of the comment is

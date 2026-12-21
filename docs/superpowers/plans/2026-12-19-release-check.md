@@ -30,7 +30,7 @@ Rulings (made by the controller on the user's behalf; recorded for the user):
 ## Global Constraints
 
 - The app is **read-only** (never modify the IS or the scanned folder); no passwords/secrets stored or logged; new endpoints sit behind the existing request guard (`X-Requested-With` on non-GET, Host check), no CORS; see `backend/app/security.py`, `docs/SECURITY.md`.
-- Work in `/Users/devuser/Dev/wm-depends` on branch `feature/release-check`; commit each task; **never push, never run the release workflow**; never commit `frontend/tsconfig.tsbuildinfo` (`git checkout frontend/tsconfig.tsbuildinfo` after builds).
+- Work in `<repo>` on branch `feature/release-check`; commit each task; **never push, never run the release workflow**; never commit `frontend/tsconfig.tsbuildinfo` (`git checkout frontend/tsconfig.tsbuildinfo` after builds).
 - Commit trailers (exact): `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>` and `Claude-Session: https://claude.ai/code/session_0188upJ64rB3SYTpwUSwcXkx`.
 - Ports 8000/8001 belong to someone else; use e.g. 8320 with a throwaway `WM_EXPLORER_HOME` under `/private/tmp/claude-501/s/322408197292/scratchpad/`; stop only what you start.
 - Backend checks (in `backend/`): `.venv/bin/ruff check .` (E501 110) and `.venv/bin/pytest -q -p no:cacheprovider` (baseline 261 passed, 1 skipped). Frontend (in `frontend/`): `npx tsc -b && npm run lint && npx vitest run && npm run build` (baseline 163 tests; no `--silent`).

@@ -21,7 +21,7 @@ from app.services.scan_service import ScanManager, default_source_factory
         (None, None, []),
         ("", None, []),
         ("just a comment", None, []),
-        ("2026-12-07: jdoe: XYZ-1234: Example change description", date(2026, 12, 7), ["XYZ-1234"]),
+        ("2026-01-15: jdoe: XYZ-1234: Example change description", date(2026, 1, 15), ["XYZ-1234"]),
         ("2026-01-05: a: XYZ-1: x\n2026-03-01: b: XYZ-2: y", date(2026, 3, 1), ["XYZ-1", "XYZ-2"]),
         ("2026-03-01: b: XYZ-2: y\n2026-01-05: a: XYZ-1: x", date(2026, 3, 1), ["XYZ-2", "XYZ-1"]),
         ("2026-01-05: a: xyz-1: x\n2026-01-06: b: XYZ-1: y", date(2026, 1, 6), ["XYZ-1"]),

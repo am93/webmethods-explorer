@@ -4,7 +4,7 @@ Release dependency check: before a ticket joins a release, find out whether it t
 entities that are already part of that release. The release is described by a **pool of reference tickets** (for
 example the 10 tickets currently in the release); you then enter a **new ticket** and the app compares the two.
 
-Tickets come from the change lines in a flow's `node_comment` (`2026-12-07: user: XYZ-1234: text`, see
+Tickets come from the change lines in a flow's `node_comment` (`2026-01-15: user: XYZ-1234: text`, see
 [LOCAL_FOLDER.md](LOCAL_FOLDER.md#change-tickets)); dependencies are the resolved dependencies of the scanned folder.
 The view is read-only: it never changes the scanned folder, and the only thing it stores is the pool (in the app's own
 database).
