@@ -33,6 +33,8 @@ export const TIPS: readonly Tip[] = [
     text: "Focus the Explorer | Release check switch in the header and use ← / → (or Home / End) to change the view. The List | Graph tabs of a release check work the same way." },
   { id: "escape-dialogs", category: "shortcut", keys: ["Esc"],
     text: "Escape closes the Settings, Scans and Instances dialogs." },
+  { id: "changes-range-keys", category: "shortcut", keys: ["Shift", "↑/↓"],
+    text: "In the Changes commit list, click a commit, then Shift-click another (or press Shift+↑/↓) to select a range. Both commits are included." },
   { id: "release-node-keys", category: "shortcut", keys: ["Tab", "Enter"],
     text: "In the release graph, Tab to an affected package and press Enter or Space to show only its findings in the List tab; press it again to clear." },
 
@@ -91,6 +93,8 @@ export const TIPS: readonly Tip[] = [
     text: "Release check compares a new ticket with a pool of reference tickets. Paste the pool tickets separated by spaces, commas, semicolons or new lines." },
   { id: "release-open", category: "general",
     text: "In a release check result, \u201cOpen in explorer\u201d on a finding jumps to that entity in the Explorer." },
+  { id: "changes-graph", category: "general",
+    text: "In the Changes graph, double-click a package to show its changed entities, or a scanned entity to open it in the Explorer. Dashed boxes are ghosts (not in the last scan)." },
   { id: "themes", category: "general",
     text: "Settings → Appearance offers several colour themes, or System to follow your operating system." },
   { id: "scheduled-scans", category: "general",

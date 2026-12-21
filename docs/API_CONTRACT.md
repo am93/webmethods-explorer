@@ -152,10 +152,13 @@ inside the diff) answer `200` with `complete:false` and a warning.
   outside:{count, sample:[<=50]}, ignored_count, totals:{packages, entities, entities_returned, files},
   last_scan|null, warnings, limits:{max_entities, max_entity_edges, max_paths, max_outside_sample,
   max_changed_files}}`.
-  - Entity edges = `dependency` rows of the last scan whose source and target are both alive assets of returned
-    changed entities, one edge per entity pair (`count` = rows); no self-loops. Package edges = those entity edges
-    between different packages (`count` = entity edges). Nothing else is drawn; no dangling edges to ghosts.
-  - `ghost` = not alive in the last scan, or deleted in the selection. `asset_id` only for alive assets.
+  - Entity edges = resolved `dependency` rows of the last scan whose source and target both belong to returned
+    changed entities that are alive in the scan (`in_scan`), one edge per entity pair (`count` = rows); no
+    self-loops. Ghosts that are not in the scan have no edges; an entity deleted in git but still alive in the last
+    scan is a ghost too (`ghost:true`) and can have edges. Package edges = those **returned** entity edges between
+    different packages (`count` = entity edges), so when the entity or edge caps cut the result they are computed
+    from the cut list and can be fewer than for the full selection. Nothing else is drawn.
+  - `ghost` = not alive in the last scan (`in_scan:false`), or deleted in the selection. `asset_id` only for alive assets.
   - Caps: 20,000 changed files per diff, 2,000 entities (sorted by package, qualified name; package counts stay
     complete), 10,000 entity edges -> `truncated:true` + warning.
 
