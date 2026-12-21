@@ -112,6 +112,16 @@ describe("mockGit", () => {
     expect(r.outside.sample).toEqual(["README.md"]);
   });
 
+  test("HEAD (the merge) shows the side line's net change against its first parent", async () => {
+    const r = await mockGitApi.changes("i", { to: "HEAD" });
+    expect(r.range).toMatchObject({ kind: "commit", to_sha: MOCK_SHAS.merge, base_sha: MOCK_SHAS.c5 });
+    expect(r.entities.map((x) => [x.id, x.state, x.ghost])).toEqual([
+      ["ent:CommonPkg/common.util:logEvent", "modified", false],
+      ["ent:NotifyPkg/notify.mail:sendMail", "added", true],
+    ]);
+    expect(r.packages.find((p) => p.name === "NotifyPkg")).toMatchObject({ state: "added", package_level_change: true });
+  });
+
   test("ends on parallel lines of the merge are not linear", async () => {
     const r = await mockGitApi.changes("i", { from: MOCK_SHAS.s1, to: MOCK_SHAS.c5 });
     expect(r.range.linear).toBe(false);

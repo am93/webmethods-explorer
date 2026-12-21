@@ -55,6 +55,11 @@ const e = (pkg: string, qn: string, type: string | null, state: EntityState, inS
   ({ pkg, qn, type, state, inScan, renamedFrom });
 
 const CHANGES: Record<string, { ents: EntChange[]; pkgFiles?: PkgFiles[]; outside?: string[] }> = {
+  // The merge against its first parent (c5) = the side line's net change.
+  [S.merge]: {
+    ents: [e("NotifyPkg", "notify.mail:sendMail", null, "added", false), e("CommonPkg", "common.util:logEvent", "flow", "modified")],
+    pkgFiles: [{ pkg: "NotifyPkg", paths: ["NotifyPkg/manifest.v3"], state: "added" }],
+  },
   [S.c5]: { ents: [e("OrderPkg", "orders.api:createOrder", "flow", "modified"), e("DbAdapterPkg", "db.services:insertOrder", "adapter_service", "modified")] },
   [S.s2]: { ents: [e("NotifyPkg", "notify.mail:sendMail", null, "modified", false), e("CommonPkg", "common.util:logEvent", "flow", "modified")] },
   [S.s1]: {
