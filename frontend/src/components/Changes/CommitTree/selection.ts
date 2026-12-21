@@ -39,6 +39,17 @@ export function selectedShas(commits: readonly LaneCommit[], sel: CommitSelectio
   return out;
 }
 
+/**
+ * Number of commits a range covers, only when it is known: the list is unfiltered (real history) and both ends are
+ * loaded. Otherwise undefined (the summary then says "A range of commits selected").
+ */
+export function rangeCount(commits: readonly LaneCommit[], sel: CommitSelection, filtered: boolean): number | undefined {
+  if (sel.kind !== "range" || filtered) return undefined;
+  const shas = new Set(commits.map((c) => c.sha));
+  if (!shas.has(sel.anchor) || !shas.has(sel.head)) return undefined;
+  return selectedShas(commits, sel).size;
+}
+
 /** "1 commit selected", "3 commits selected" (count of the highlighted rows when known). */
 export function selectionSummary(sel: CommitSelection, count?: number): string {
   if (sel.kind === "commit") return "1 commit selected";

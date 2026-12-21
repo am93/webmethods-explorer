@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { vi } from "vitest";
 import CommitTree, { SELECTION_HELP } from "./index";
 import { computeLanes, type LaneCommit } from "./lanes";
-import { relativeDate, selectedShas, selectionSummary } from "./selection";
+import { rangeCount, relativeDate, selectedShas, selectionSummary } from "./selection";
 import { gitStore } from "../../../stores/gitStore";
 import { MOCK_SHAS as S, mockGitApi } from "../mockGit";
 import type { CommitOut, GitStatusOut } from "../../../api/gitTypes";
@@ -52,6 +52,26 @@ describe("computeLanes", () => {
     expect(rows.slice(1).map((r) => r.col)).toEqual([0, 1, 2]);
   });
 
+  test("a new tip with every column taken goes to an overflow column, never onto a line", () => {
+    const { rows, width } = computeLanes([c("m", "p1", "p2"), c("z", "p1"), c("p1"), c("p2")], { maxLanes: 2 });
+    expect(rows[1]).toMatchObject({ col: 2, capped: true, through: [0, 1], branchOut: [], stub: true });
+    expect(rows[1].through).not.toContain(rows[1].col);
+    expect(width).toBe(3);
+    expect(rows.filter((r) => r.capped)).toHaveLength(1);
+  });
+
+  test("lanes across two pages: open to the bottom while more follow, joined once the next page is loaded", () => {
+    const page1 = [c("a", "b"), c("b", "x", "y")];
+    const page2 = [c("x", "z"), c("y", "z"), c("z")];
+    const first = computeLanes(page1, { openEnded: true });
+    expect(first.rows[1]).toMatchObject({ branchOut: [0, 1], stub: false });
+    const both = computeLanes([...page1, ...page2]);
+    expect(both.rows.slice(0, 2)).toEqual(first.rows); // loading a page does not move the rows above
+    expect(both.rows[2]).toMatchObject({ col: 0, mergeIn: [0], through: [1] });
+    expect(both.rows[3]).toMatchObject({ col: 1, mergeIn: [1], through: [0] });
+    expect(both.rows[4]).toMatchObject({ col: 0, mergeIn: [0, 1], branchOut: [] });
+  });
+
   test("a parent not in the list: a stub, or an open lane while more pages follow", () => {
     expect(computeLanes([c("a", "x")]).rows[0]).toMatchObject({ branchOut: [], stub: true });
     expect(computeLanes([c("a", "x")], { openEnded: true }).rows[0]).toMatchObject({ branchOut: [0], stub: false });
@@ -72,6 +92,14 @@ describe("selection helpers", () => {
     expect(selectedShas(MERGE_HISTORY, range(S.c4, S.c5), true).size).toBe(5);
     expect(selectedShas(MERGE_HISTORY, range("zzz", S.c5))).toEqual(new Set(["zzz", S.c5]));
     expect(selectedShas(MERGE_HISTORY, { kind: "commit", sha: S.s1 })).toEqual(new Set([S.s1]));
+  });
+
+  test("a range is counted only in the unfiltered list with both ends loaded", () => {
+    const range = { kind: "range" as const, anchor: S.c4, head: S.c5 };
+    expect(rangeCount(MERGE_HISTORY, range, false)).toBe(3);
+    expect(rangeCount(MERGE_HISTORY, range, true)).toBeUndefined();
+    expect(rangeCount(MERGE_HISTORY, { ...range, anchor: "zzz" }, false)).toBeUndefined();
+    expect(rangeCount(MERGE_HISTORY, { kind: "commit", sha: S.c4 }, false)).toBeUndefined();
   });
 
   test("summary and relative dates", () => {
@@ -124,7 +152,9 @@ describe("CommitTree", () => {
     expect(c3).toHaveTextContent(/ago$/);
     expect(c3.title).toContain("It was deprecated for two releases.");
     const docs = options.find((o) => o.textContent?.includes("Update the README"))!;
-    expect(docs.className).toContain("opacity-50");
+    expect(docs.className).not.toContain("opacity");
+    expect(within(docs).getByText("Not in the scanned folder")).toHaveClass("sr-only"); // a cue besides colour
+    expect(within(docs).getByText("Update the README")).toHaveClass("text-muted");
     expect(docs.title).toContain("Does not touch the scanned folder.");
     expect(list.querySelectorAll("svg path").length).toBeGreaterThan(options.length);
     expect(screen.getByText("Branch")).toHaveTextContent("develop");
@@ -144,6 +174,10 @@ describe("CommitTree", () => {
     expect(option(/Update the README/)).toHaveAttribute("aria-selected", "true");
     expect(option(/Add NotifyPkg/)).toHaveAttribute("aria-selected", "false"); // side line: not in the range
     expect(list).toHaveAttribute("aria-multiselectable", "true");
+    // the two ends are told apart from the rows between without colour
+    expect(option(/Move formatDate/)).toHaveTextContent("range start (older end)");
+    expect(option(/Validate order lines/)).toHaveTextContent("range end (newer end)");
+    expect(option(/Update the README/)).not.toHaveTextContent(/range (start|end)/);
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     expect(screen.getByText("No commit selected")).toBeInTheDocument();
     expect(within(list).queryAllByRole("option", { selected: true })).toHaveLength(0);
@@ -179,6 +213,55 @@ describe("CommitTree", () => {
     expect(gitStore.getState().selection).toEqual({ kind: "range", anchor: S.merge, head: S.c5 });
   });
 
+  test("pointer focus does not jump to the first row: the clicked row is selected, nothing scrolls", async () => {
+    const scroll = vi.fn();
+    const orig = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scroll;
+    try {
+      renderTree();
+      const list = await screen.findByRole("listbox", { name: "Commits" });
+      const row = within(list).getByText(/Write the order through/).closest("[role=option]")!;
+      fireEvent.pointerDown(row);
+      fireEvent.focus(list); // the browser focuses the listbox on mousedown
+      fireEvent.pointerUp(row);
+      fireEvent.click(row);
+      expect(gitStore.getState().selection).toEqual({ kind: "commit", sha: S.c2 });
+      expect(scroll).not.toHaveBeenCalled();
+      expect(document.getElementById(list.getAttribute("aria-activedescendant")!)).toBe(row);
+      fireEvent.keyDown(list, { key: "ArrowDown" }); // keyboard moves do scroll
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(document.getElementById(list.getAttribute("aria-activedescendant")!)).toHaveTextContent("Log cancellations");
+    } finally {
+      Element.prototype.scrollIntoView = orig;
+    }
+  });
+
+  test("keyboard focus lands on the selected commit; the focus follows its commit, not its position", async () => {
+    gitStore.selectCommit("inst-1", S.c3);
+    renderTree();
+    const list = await screen.findByRole("listbox", { name: "Commits" });
+    fireEvent.focus(list);
+    const box = () => screen.getByRole("listbox", { name: "Commits" }); // a new query remounts the list
+    const active = () => document.getElementById(box().getAttribute("aria-activedescendant")!);
+    expect(active()).toHaveTextContent("Remove legacySubmit");
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter commits by message or sha" }), { target: { value: "xyz-2000" } });
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(3));
+    expect(active()).toHaveTextContent("Remove legacySubmit"); // same commit, another position
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter commits by message or sha" }), { target: { value: "xyz-1234" } });
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+    expect(box()).not.toHaveAttribute("aria-activedescendant"); // the focused commit is filtered out
+  });
+
+  test("a range in a filtered list is not counted", async () => {
+    renderTree();
+    await screen.findByRole("listbox", { name: "Commits" });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter commits by message or sha" }), { target: { value: "xyz-2000" } });
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(3));
+    fireEvent.click(screen.getByText(/Move formatDate/));
+    fireEvent.click(screen.getByText(/Write the order through/), { shiftKey: true });
+    expect(screen.getByText("A range of commits selected")).toBeInTheDocument();
+  });
+
   test("the filter box filters the history after a pause and hides the lanes", async () => {
     renderTree();
     await screen.findByRole("listbox", { name: "Commits" });
@@ -202,7 +285,7 @@ describe("CommitTree", () => {
     const urls: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       urls.push(url);
-      const second = url.includes("offset=1");
+      const second = url.includes(`after=${mk(1).sha}`);
       const body = second
         ? { items: [mk(2)], total: 2, offset: 1, limit: 200, has_more: false, truncated: true, warnings: [{ code: "shallow", message: "Shallow clone" }] }
         : { items: [mk(1, mk(2).sha)], total: 2, offset: 0, limit: 200, has_more: true, truncated: false, warnings: [] };
@@ -213,7 +296,7 @@ describe("CommitTree", () => {
     expect(within(list).getAllByRole("option")).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Load more" }));
     await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(2));
-    expect(urls.some((u) => u.includes("offset=1"))).toBe(true);
+    expect(urls.some((u) => u.includes(`after=${mk(1).sha}`))).toBe(true); // cursor paging
     expect(screen.getByText("The history is cut: older commits are not listed.")).toBeInTheDocument();
     expect(screen.getByText("Shallow clone")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();

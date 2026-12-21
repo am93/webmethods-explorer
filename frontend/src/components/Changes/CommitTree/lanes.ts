@@ -21,6 +21,9 @@ export interface LaneRow {
   branchOut: number[];
   /** Some parent is not drawn (outside the list, or over the lane cap): a short stub below the dot. */
   stub: boolean;
+  /** No free column was left: the dot sits in an overflow column (`col` = the lane cap) without lines, drawn as a
+   * hollow marker. */
+  capped: boolean;
 }
 
 export interface LaneLayout {
@@ -48,7 +51,7 @@ const firstFree = (lanes: (string | null)[]) => {
 export function computeLanes(commits: readonly LaneCommit[], opts: LaneOptions = {}): LaneLayout {
   const max = opts.maxLanes ?? MAX_LANES;
   if (opts.flat) {
-    return { rows: commits.map(() => ({ col: 0, through: [], mergeIn: [], branchOut: [], stub: false })), width: commits.length ? 1 : 0 };
+    return { rows: commits.map(() => ({ col: 0, through: [], mergeIn: [], branchOut: [], stub: false, capped: false })), width: commits.length ? 1 : 0 };
   }
   const known = new Set(commits.map((c) => c.sha));
   /** lanes[i] = sha the line in column i is heading to (null = free column). */
@@ -65,8 +68,9 @@ export function computeLanes(commits: readonly LaneCommit[], opts: LaneOptions =
     let col = mergeIn.length ? mergeIn[0] : firstFree(lanes);
     let capped = false;
     if (col >= max) {
-      // No free column left: draw the dot in the last column, reserve nothing.
-      col = max - 1;
+      // No free column left: the dot goes to an overflow column right of the lanes (never on a line), reserves
+      // nothing and its parents become stubs.
+      col = max;
       capped = true;
     }
 
@@ -93,9 +97,9 @@ export function computeLanes(commits: readonly LaneCommit[], opts: LaneOptions =
     }
     while (lanes.length && lanes[lanes.length - 1] === null) lanes.pop();
     width = Math.max(width, before.length, lanes.length, col + 1);
-    rows.push({ col, through, mergeIn, branchOut, stub });
+    rows.push({ col, through, mergeIn, branchOut, stub, capped });
   }
-  return { rows, width: Math.min(width, max) };
+  return { rows, width: Math.min(width, max) + (rows.some((r) => r.capped) ? 1 : 0) };
 }
 
 /** Lane colours: theme tokens (CSS custom properties), so every theme recolours the graph. */

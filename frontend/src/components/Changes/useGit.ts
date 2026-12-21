@@ -24,14 +24,20 @@ const retry = (n: number, e: unknown) => !(e instanceof ApiError && e.status >= 
 export const useGitStatus = (iid: string | null) =>
   useQuery({ queryKey: gitKeys.status(iid ?? ""), queryFn: () => gitApi.status(iid!), enabled: !!iid, retry });
 
-/** The history, page by page ("Load more" = `fetchNextPage`). `enabled` false e.g. while the status says no repo. */
+/**
+ * The history, page by page ("Load more" = `fetchNextPage`). `enabled` false e.g. while the status says no repo.
+ * Next pages use the `after` cursor (sha of the last loaded commit), so commits added on top meanwhile do not shift
+ * the pages into duplicates.
+ */
 export const useGitCommits = (iid: string | null, filters: CommitFilters, enabled = true) =>
   useInfiniteQuery({
     queryKey: gitKeys.commits(iid ?? "", filters),
     queryFn: ({ pageParam }) =>
-      gitApi.commits(iid!, { limit: COMMIT_PAGE_SIZE, offset: pageParam, q: filters.q.trim(), author: filters.author.trim() }),
-    initialPageParam: 0,
-    getNextPageParam: (last: CommitPageOut) => (last.has_more ? last.offset + last.items.length : undefined),
+      gitApi.commits(iid!, {
+        limit: COMMIT_PAGE_SIZE, offset: 0, ...(pageParam ? { after: pageParam } : {}), q: filters.q.trim(), author: filters.author.trim(),
+      }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last: CommitPageOut) => (last.has_more && last.items.length ? last.items[last.items.length - 1].sha : undefined),
     enabled: !!iid && enabled,
     retry,
   });

@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
-import { Info } from "lucide-react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { FolderX, Info } from "lucide-react";
 import type { CommitOut, GitStatusOut } from "../../../api/gitTypes";
-import { gitStore, useCommitFilters, useCommitSelection } from "../../../stores/gitStore";
+import { gitStore, orderRange, useCommitFilters, useCommitSelection } from "../../../stores/gitStore";
 import { errorText, useGitCommits } from "../useGit";
 import { computeLanes, laneColor, type LaneRow } from "./lanes";
-import { relativeDate, selectedShas, selectionSummary } from "./selection";
+import { rangeCount, relativeDate, selectedShas, selectionSummary } from "./selection";
 
 export { selectionSummary } from "./selection";
 
@@ -45,13 +45,23 @@ function LaneCell({ row, width, merge, selected }: { row: LaneRow; width: number
         {row.branchOut.map((j) => <path key={`b${j}`} d={curve(cx, mid, x(j), ROW_H)} style={{ stroke: laneColor(j) }} />)}
         {row.stub && <path d={`M${cx} ${mid}V${ROW_H}`} strokeDasharray="2 2" style={{ stroke: laneColor(row.col) }} />}
       </g>
-      <circle
-        cx={cx}
-        cy={mid}
-        r={selected ? 4.5 : 3.5}
-        strokeWidth={1.5}
-        style={{ stroke: laneColor(row.col), fill: merge ? "var(--color-panel)" : laneColor(row.col) }}
-      />
+      {row.capped ? (
+        // overflow column (too many parallel lines): a hollow diamond, not a dot on a lane
+        <path
+          d={`M${cx} ${mid - 4}L${cx + 4} ${mid}L${cx} ${mid + 4}L${cx - 4} ${mid}Z`}
+          strokeWidth={1.5}
+          data-capped=""
+          style={{ stroke: "var(--color-muted)", fill: "var(--color-panel)" }}
+        />
+      ) : (
+        <circle
+          cx={cx}
+          cy={mid}
+          r={selected ? 4.5 : 3.5}
+          strokeWidth={1.5}
+          style={{ stroke: laneColor(row.col), fill: merge ? "var(--color-panel)" : laneColor(row.col) }}
+        />
+      )}
     </svg>
   );
 }
@@ -75,6 +85,55 @@ function FilterBox({ instanceId }: { instanceId: string }) {
   );
 }
 
+interface CommitRowProps {
+  commit: CommitOut;
+  id: string;
+  lane: LaneRow;
+  laneWidth: number;
+  selected: boolean;
+  /** "range start" (older end) / "range end" (newer end) / "selected commit"; "" between or unselected. */
+  endLabel: string;
+  focused: boolean;
+  onPick: (sha: string, shift: boolean) => void;
+}
+
+/** One commit row (memoised: a selection change re-renders only the rows whose state changed). */
+const CommitRow = memo(function CommitRow({ commit: c, id, lane, laneWidth, selected, endLabel, focused, onPick }: CommitRowProps) {
+  const outside = c.touches_folder === false;
+  const title = [c.subject, c.body_first_line, `${c.short} · ${c.author} · ${c.date ? new Date(c.date).toLocaleString() : "no date"}`,
+    outside ? "Does not touch the scanned folder." : ""].filter(Boolean).join("\n");
+  return (
+    <div
+      id={id}
+      role="option"
+      aria-selected={selected}
+      title={title}
+      onMouseDown={(e) => e.shiftKey && e.preventDefault()}
+      onClick={(e: MouseEvent) => onPick(c.sha, e.shiftKey)}
+      style={{ height: ROW_H }}
+      className={`flex cursor-pointer items-center gap-2 pr-3 pl-2 text-xs ${
+        selected ? (endLabel ? "bg-accent/30 shadow-[inset_3px_0_0_var(--color-accent)]" : "bg-accent/15") : "hover:bg-line"} ${
+        focused ? "ring-1 ring-inset ring-accent" : ""}`}
+    >
+      <LaneCell row={lane} width={laneWidth} merge={c.is_merge} selected={selected} />
+      <span className="shrink-0 font-mono text-muted">{c.short}</span>
+      <span className={`min-w-0 flex-1 truncate ${outside ? "text-muted" : "text-ink"}`}>
+        {c.subject || <em className="text-muted">(no message)</em>}
+        {endLabel && <span className="sr-only">, {endLabel}</span>}
+      </span>
+      {outside && (
+        <span className="flex shrink-0 items-center gap-0.5 text-[10px] text-muted">
+          <FolderX size={11} aria-hidden />
+          <span className="sr-only">Not in the scanned folder</span>
+        </span>
+      )}
+      {c.shallow && <span className="shrink-0 rounded border border-line px-1 text-[10px] text-muted">shallow</span>}
+      <span className="w-20 shrink-0 truncate text-[11px] text-muted">{c.author}</span>
+      <span className="w-16 shrink-0 text-right text-[11px] text-muted">{relativeDate(c.date)}</span>
+    </div>
+  );
+});
+
 /**
  * Commit history of the current branch as a git graph (lanes from the commits' parents) and an ARIA listbox. Click
  * selects one commit, shift-click a range from the selected one; arrows move the focus, Enter selects, Shift+arrows
@@ -92,28 +151,52 @@ export default function CommitTree({ instanceId, status }: CommitTreeProps) {
     [items, filtered, commits.hasNextPage],
   );
   const selected = useMemo(() => selectedShas(items, selection, filtered), [items, selection, filtered]);
+  const ends = useMemo((): Map<string, string> => {
+    if (selection.kind === "commit") return new Map([[selection.sha, "selected commit"]]);
+    if (selection.kind !== "range") return new Map();
+    const { older, newer } = orderRange(items.map((c) => c.sha), selection);
+    return new Map([[older, "range start (older end)"], [newer, "range end (newer end)"]]);
+  }, [items, selection]);
   const truncated = pages?.some((p) => p.truncated) ?? false;
   const warnings = pages?.at(-1)?.warnings ?? [];
 
-  const [focus, setFocus] = useState(-1);
-  const focusIndex = Math.min(focus, items.length - 1);
-  const optionId = (i: number) => `commit-${instanceId}-${items[i]?.sha}`;
-  const focusedId = focusIndex >= 0 ? optionId(focusIndex) : undefined;
+  // The focus is a commit (not a position): it stays on its commit when pages load, and drops when a filter hides it.
+  const [focusSha, setFocusSha] = useState<string | null>(null);
+  const focusIndex = focusSha ? items.findIndex((c) => c.sha === focusSha) : -1;
+  const optionId = (sha: string) => `commit-${instanceId}-${sha}`;
+  const focusedId = focusIndex >= 0 ? optionId(focusSha!) : undefined;
+  /** Scroll the focused row into view only after a keyboard move: a click must not make the list jump. */
+  const reveal = useRef(false);
+  const pointerDown = useRef(false);
   useEffect(() => {
-    if (focusedId) document.getElementById(focusedId)?.scrollIntoView?.({ block: "nearest" });
+    if (focusedId && reveal.current) document.getElementById(focusedId)?.scrollIntoView?.({ block: "nearest" });
+    reveal.current = false;
   }, [focusedId]);
 
-  const onClick = (e: MouseEvent, i: number) => {
-    setFocus(i);
-    if (e.shiftKey) gitStore.extendTo(instanceId, items[i].sha);
-    else gitStore.selectCommit(instanceId, items[i].sha);
+  const onPick = useCallback((sha: string, shift: boolean) => {
+    setFocusSha(sha);
+    if (shift) gitStore.extendTo(instanceId, sha);
+    else gitStore.selectCommit(instanceId, sha);
+  }, [instanceId]);
+
+  /** Keyboard focus lands on the selected commit (the newer end of a range), else on the first row. */
+  const onFocus = () => {
+    const fromPointer = pointerDown.current;
+    pointerDown.current = false;
+    if (fromPointer || focusIndex >= 0 || !items.length) return;
+    const shas = new Set(items.map((c) => c.sha));
+    const pref = selection.kind === "commit" ? selection.sha : selection.kind === "range" ? selection.head : null;
+    reveal.current = true;
+    setFocusSha(pref && shas.has(pref) ? pref : items[0].sha);
   };
+
   const onKeyDown = (e: KeyboardEvent) => {
     if (!items.length) return;
     const cur = Math.max(0, focusIndex);
     const move = (i: number) => {
       const next = Math.min(items.length - 1, Math.max(0, i));
-      setFocus(next);
+      reveal.current = true;
+      setFocusSha(items[next].sha);
       if (!e.shiftKey) return;
       if (selection.kind === "none") gitStore.selectCommit(instanceId, items[cur].sha);
       gitStore.extendTo(instanceId, items[next].sha);
@@ -126,42 +209,14 @@ export default function CommitTree({ instanceId, status }: CommitTreeProps) {
       case "Enter":
       case " ":
         e.preventDefault();
+        setFocusSha(items[cur].sha);
         if (e.shiftKey) gitStore.extendTo(instanceId, items[cur].sha);
         else gitStore.selectCommit(instanceId, items[cur].sha);
         break;
     }
   };
 
-  const summary = selectionSummary(selection, selection.kind === "range" ? selected.size : undefined);
-
-  const row = (c: CommitOut, i: number) => {
-    const isSel = selected.has(c.sha);
-    const isEnd = selection.kind === "commit" ? selection.sha === c.sha : selection.kind === "range" && (selection.anchor === c.sha || selection.head === c.sha);
-    const title = [c.subject, c.body_first_line, `${c.short} · ${c.author} · ${c.date ? new Date(c.date).toLocaleString() : "no date"}`,
-      c.touches_folder === false ? "Does not touch the scanned folder." : ""].filter(Boolean).join("\n");
-    return (
-      <div
-        key={c.sha}
-        id={optionId(i)}
-        role="option"
-        aria-selected={isSel}
-        title={title}
-        onMouseDown={(e) => e.shiftKey && e.preventDefault()}
-        onClick={(e) => onClick(e, i)}
-        style={{ height: ROW_H }}
-        className={`flex cursor-pointer items-center gap-2 pr-3 pl-2 text-xs ${isSel ? (isEnd ? "bg-accent/30" : "bg-accent/15") : "hover:bg-line"} ${
-          i === focusIndex ? "ring-1 ring-inset ring-accent" : ""} ${c.touches_folder === false ? "opacity-50" : ""}`}
-      >
-        <LaneCell row={layout.rows[i]} width={layout.width} merge={c.is_merge} selected={isSel} />
-        <span className="shrink-0 font-mono text-muted">{c.short}</span>
-        <span className="min-w-0 flex-1 truncate text-ink">{c.subject || <em className="text-muted">(no message)</em>}</span>
-        {c.shallow && <span className="shrink-0 rounded border border-line px-1 text-[10px] text-muted">shallow</span>}
-        <span className="w-20 shrink-0 truncate text-[11px] text-muted">{c.author}</span>
-        <span className="w-16 shrink-0 text-right text-[11px] text-muted">{relativeDate(c.date)}</span>
-      </div>
-    );
-  };
-
+  const summary = selectionSummary(selection, rangeCount(items, selection, filtered));
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center gap-2 border-b border-line px-3 py-1.5 text-xs">
@@ -199,10 +254,26 @@ export default function CommitTree({ instanceId, status }: CommitTreeProps) {
               aria-describedby={`commit-help-${instanceId}`}
               tabIndex={0}
               onKeyDown={onKeyDown}
-              onFocus={() => focus < 0 && setFocus(0)}
+              onPointerDown={() => { pointerDown.current = true; }}
+              onPointerUp={() => { pointerDown.current = false; }}
+              onPointerCancel={() => { pointerDown.current = false; }}
+              onBlur={() => { pointerDown.current = false; }}
+              onFocus={onFocus}
               className="outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
             >
-              {items.map(row)}
+              {items.map((c, i) => (
+                <CommitRow
+                  key={c.sha}
+                  commit={c}
+                  id={optionId(c.sha)}
+                  lane={layout.rows[i]}
+                  laneWidth={layout.width}
+                  selected={selected.has(c.sha)}
+                  endLabel={ends.get(c.sha) ?? ""}
+                  focused={i === focusIndex}
+                  onPick={onPick}
+                />
+              ))}
             </div>
             <p id={`commit-help-${instanceId}`} className="sr-only">{SELECTION_HELP}</p>
           </>
@@ -210,7 +281,7 @@ export default function CommitTree({ instanceId, status }: CommitTreeProps) {
         {(truncated || warnings.length > 0) && (
           <ul className="px-3 py-1 text-[11px] text-amber-400">
             {truncated && <li>The history is cut: older commits are not listed.</li>}
-            {warnings.map((w) => <li key={w.code}>{w.message}</li>)}
+            {warnings.map((w, i) => <li key={`${i}-${w.code}`}>{w.message}</li>)}
           </ul>
         )}
         {commits.hasNextPage && (
