@@ -63,10 +63,17 @@ free-form tickets:
   `[TSK-12]`, `TSK-1234:`, `TSK-1,TSK-2`, and a Jira link `https://.../browse/TSK-1234` counts too.
 * **Lower case is not matched** (`tsk-1234`), and neither are other shapes (`AB-12`, `ABCD-12`, `TSK-`, `TSK- 12`).
   Those are only recognised on a well-formed change line, whose ticket may be any letters/digits prefix.
-* Dashes pasted from Word or Jira (en/em dash, non-breaking hyphen, minus sign, figure dash) count as `-`; non-breaking
-  and zero-width spaces count as spaces. Entities in `node.ndf` (`&#8211;`, CDATA) are decoded by the XML parser first.
-* Tickets of the change lines come first, then free-form ones not already listed, in order of appearance. Free-form
-  tickets stop being added once an asset has **200** distinct tickets (change-line tickets are never dropped).
+* Dashes pasted from Word or Jira (en/em dash, non-breaking hyphen, minus sign, figure dash) count as `-`;
+  non-breaking spaces count as spaces; zero-width characters are ignored (`TSK-1<ZWSP>2` is `TSK-12`); decomposed
+  accents are composed first, so an accented letter or a combining mark right before or after the token blocks it.
+  Entities in `node.ndf` (`&#8211;`, CDATA) are decoded by the XML parser first.
+* **Stop-list**: standards, encodings and technical terms that look like tickets are never free-form tickets. Their
+  prefixes (case-exact): `UTF UCS ISO IEC DIN RFC CVE CWE SHA RSA AES TLS SSL JDK JRE JVM JSR JEP PEP EJB JMS ASN
+  TCP UDP GMT UTC LPT DDR` (so `UTF-8`, `SHA-256`, `ISO-9001` are ignored, and their lines give no date). A team whose
+  real prefix collides can still record it with a strict change line (`2026-01-15: jdoe: SHA-12: text`). Other
+  ticket-shaped words (e.g. `API-2`, `XML-1`) are not listed and do count as tickets.
+* Tickets of the change lines come first, then free-form ones not already listed, in order of appearance. At most
+  **200** free-form tickets are kept per asset; change-line tickets do not count toward that and are never dropped.
 * *Last change* comes from the change lines only. Only when an asset has no well-formed change line, it is the latest
   valid date (`YYYY-MM-DD`) written on a line that carries a free-form ticket (e.g. `2026-01-15 fixed TSK-1234`).
 

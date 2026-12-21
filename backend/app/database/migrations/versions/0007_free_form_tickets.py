@@ -58,16 +58,20 @@ def _backfill(conn, parse_change_log) -> None:
         ).all()
         if not rows:
             break
+        dates: list[dict] = []
+        tickets: list[dict] = []
         for aid, iid, desc, stored_date in rows:
             last = aid
             info = parse_change_log(desc)
             if info.last_date is not None and stored_date is None:
-                conn.execute(sa.text("UPDATE asset SET last_change_date = :d "
-                                     "WHERE id = :i AND last_change_date IS NULL"),
-                             {"d": info.last_date.isoformat(), "i": aid})
-            for t in info.tickets:
-                conn.execute(sa.text("INSERT OR IGNORE INTO asset_ticket (asset_id, instance_id, ticket) "
-                                     "VALUES (:a, :n, :t)"), {"a": aid, "n": iid, "t": t})
+                dates.append({"d": info.last_date.isoformat(), "i": aid})
+            tickets.extend({"a": aid, "n": iid, "t": t} for t in info.tickets)
+        if dates:  # one executemany per page
+            conn.execute(sa.text("UPDATE asset SET last_change_date = :d "
+                                 "WHERE id = :i AND last_change_date IS NULL"), dates)
+        if tickets:
+            conn.execute(sa.text("INSERT OR IGNORE INTO asset_ticket (asset_id, instance_id, ticket) "
+                                 "VALUES (:a, :n, :t)"), tickets)
 
 
 def downgrade() -> None:

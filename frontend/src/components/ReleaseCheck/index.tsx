@@ -75,7 +75,7 @@ function Summary({ r, emptyPoolTickets }: { r: ReleaseCheckOut; emptyPoolTickets
         {r.ticket} has {r.summary.new_ticket_entities} entities in {r.summary.new_ticket_packages} packages; compared with{" "}
         {r.pool.length} pool tickets.
       </p>
-      <p className="text-[11px] text-muted">Based on change lines in node_comment and direct, resolved dependencies only.</p>
+      <p className="text-[11px] text-muted">Based on change tickets found in node_comment and direct, resolved dependencies only.</p>
       {r.warnings.length > 0 && (
         <ul aria-label="Warnings" className="flex flex-col gap-0.5 rounded border border-amber-500/40 bg-amber-500/10 p-1.5 text-[11px] text-amber-300">
           {r.warnings.map((w) => (

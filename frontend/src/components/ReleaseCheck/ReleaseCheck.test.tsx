@@ -166,7 +166,7 @@ test.each([
   submit("NEW-1");
   expect(await screen.findByText(text)).toBeInTheDocument();
   expect(screen.queryByText("No relation to the release pool")).toBeNull();
-  expect(screen.getByText(/Based on change lines in node_comment and direct, resolved dependencies only/)).toBeInTheDocument();
+  expect(screen.getByText(/Based on change tickets found in node_comment and direct, resolved dependencies only/)).toBeInTheDocument();
 });
 
 test("no findings but a pool ticket without assets: no green, a neutral line instead", async () => {

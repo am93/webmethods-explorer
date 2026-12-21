@@ -117,8 +117,25 @@ STRICT = "2026-01-15: jdoe: XYZ-1234: x"
         # look-alike dashes and spaces
         ("TSK\u20131234 TSK\u20141235 TSK\u20111236 TSK\u22121237 TSK\u20121238 TSK\u20101239", None,
          ["TSK-1234", "TSK-1235", "TSK-1236", "TSK-1237", "TSK-1238", "TSK-1239"]),
-        ("\u00a0TSK-1\u00a0\u200bTSK-2\u200b\ufeffTSK-3\u202f", None, ["TSK-1", "TSK-2", "TSK-3"]),
-        ("TSK\u200b-1234", None, []),  # a zero-width space inside is a break
+        ("\u00a0TSK-1\u00a0TSK-2\u2007\ufeffTSK-3\u202f", None, ["TSK-1", "TSK-2", "TSK-3"]),
+        ("TSK\u200b-1234", None, ["TSK-1234"]),  # zero-width characters are dropped, not spaces
+        ("TSK-1\u200d2 TSK\u2060-3\ufeff4", None, ["TSK-12", "TSK-34"]),
+        ("TSK-12\u200bTSK-3", None, []),  # ... so this is one token "TSK-12TSK-3"
+        ("TSK-1\u200b\nTSK-2\u200c\r\nTSK-3", None, ["TSK-1", "TSK-2", "TSK-3"]),  # lines intact
+        ("2026-01-01 TSK-1\u200b\n2026-05-01 TSK\u200b", date(2026, 1, 1), ["TSK-1"]),
+        # decomposed (NFD) text behaves like composed text
+        ("A\u0301TSK-12", None, []),  # = "ÁTSK-12"
+        ("\u00c0TSK-12", None, []),
+        ("TSK-12\u0301", None, []),
+        ("TSK-12 e\u0301", None, ["TSK-12"]),
+        # stop-listed prefixes (standards, encodings): never free-form tickets
+        ("UTF-8", None, []),
+        ("hash SHA-256, cert TLS-1.2, see ISO-9001 and RFC-2616", None, []),
+        ("ISO-8601, e.g. 2020-01-01", None, []),  # no ticket on the line, so no date either
+        ("ISO-8601 2020-01-01 and TSK-1 2019-01-01", date(2020, 1, 1), ["TSK-1"]),
+        ("2026-01-01: a: UTF-8: x", date(2026, 1, 1), ["UTF-8"]),  # a change line still wins
+        ("utf-8 Utf-8", None, []),
+        ("API-2 XML-1", None, ["API-2", "XML-1"]),  # not listed: still tickets
         ("2026\u201303\u201301 TSK-1", date(2026, 3, 1), ["TSK-1"]),
         # line endings, tabs, duplicates
         ("TSK-1\r\nTSK-2\rTSK-3\n\tTSK-4\t", None, ["TSK-1", "TSK-2", "TSK-3", "TSK-4"]),
@@ -155,7 +172,11 @@ def test_free_form_tickets_are_capped_but_strict_ones_never_dropped():
     assert parse_change_log(free).tickets == [f"TSK-{i}" for i in range(MAX_FREE_TICKETS)]
     strict = "\n".join(f"2026-01-01: a: XYZ-{i}: x" for i in range(250))
     info = parse_change_log(strict + "\n" + free)
-    assert info.tickets == [f"XYZ-{i}" for i in range(250)] and info.last_date == date(2026, 1, 1)
+    assert info.tickets == [f"XYZ-{i}" for i in range(250)] + [f"TSK-{i}" for i in range(MAX_FREE_TICKETS)]
+    assert info.last_date == date(2026, 1, 1)
+    # a ticket already found on a change line does not use up the free-form allowance
+    overlap = "2026-01-01: a: TSK-0: x\n" + free
+    assert parse_change_log(overlap).tickets == [f"TSK-{i}" for i in range(MAX_FREE_TICKETS + 1)]
 
 
 def test_free_form_cap_still_finds_the_date():
@@ -166,7 +187,8 @@ def test_free_form_cap_still_finds_the_date():
 @pytest.mark.parametrize(
     "unit",
     ["A", "-", "1", "ABC-", "AB-1 ABC-", "ABCD-1234567 ", "TSK-1234567", "\u2013", "TSK\u2013", "2026-01-01 ",
-     "2026-01-01 TSK-1 ", "x" * 999 + "\n", "\u200b"],
+     "2026-01-01 TSK-1 ", "x" * 999 + "\n", "\u200b",
+     "A\u0301", "\u0301", "UTF-8 ", "TSK-1\u200b"],
 )
 def test_pathological_free_form_input_is_fast(unit):
     t = time.perf_counter()

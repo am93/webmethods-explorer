@@ -76,9 +76,9 @@ export interface AssetOut {
   extraction_error: string | null;
   references_error: string | null;
   dependents_error: string | null;
-  /** Latest date (ISO `YYYY-MM-DD`) of the change lines in the node comment, or null. */
+  /** Latest date (ISO `YYYY-MM-DD`) of the change lines in the node comment (else of a free-form ticket's line), or null. */
   last_change_date: string | null;
-  /** Ticket numbers (upper-case) named in the change lines of the node comment. */
+  /** Ticket numbers (upper-case) found in the node comment: change lines, then free-form tickets such as TSK-1234. */
   tickets: string[];
 }
 export interface AssetDetail extends AssetOut {

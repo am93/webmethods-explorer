@@ -21,8 +21,8 @@ database).
    then the **List** or **Graph** tab. A green "No relation to the release pool" means zero findings **and** zero
    warnings (and every pool ticket has assets). With zero findings but a warning the line is amber instead, e.g.
    "Nothing to compare: no entity carries XYZ-123" or "No findings, but the check is incomplete (see warnings)".
-   A caveat under the summary reminds that the check is based on change lines in `node_comment` and direct,
-   resolved dependencies only.
+   A caveat under the summary reminds that the check is based on change tickets found in `node_comment` and
+   direct, resolved dependencies only.
 
 ## What is reported
 
@@ -52,7 +52,7 @@ only highlight the package. With no findings the grayed-out pool is shown.
 ## Warnings
 
 * *the pool is empty* - add tickets first.
-* *no assets carry XYZ-123* - the ticket is not in the scanned data (wrong ticket, or the change line is missing).
+* *no assets carry XYZ-123* - the ticket is not in the scanned data (wrong ticket, or no change line or free-form mention names it).
 * *new ticket is part of the pool* - it is compared against the pool without itself.
 * *N unresolved references of the new ticket were not checked* - references that could not be resolved to an entity
   (built-ins, other servers, dynamic calls) cannot be compared.

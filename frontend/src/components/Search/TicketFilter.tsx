@@ -3,7 +3,7 @@ import { selectionStore, useSelection } from "../../stores/selectionStore";
 
 /**
  * The Ticket filter of the left panel: when set, the package list, the package tree and the asset search show only
- * what carries this ticket number (from the change lines of the node comments). The text is shown upper-case;
+ * what carries this ticket number (found in the node comments: change lines or free-form tickets). The text is shown upper-case;
  * consumers debounce and trim it and never send a blank ticket.
  */
 export default function TicketFilter() {

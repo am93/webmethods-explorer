@@ -17,6 +17,12 @@ test("lists invalid entries once and does not add them", () => {
   expect(r.invalid).toEqual(["foo", "1234", "-12", "XYZ-", "XYZ-1234567890123", "1YZ-2", "XYZ_3"]);
 });
 
+test("accepts every free-form ticket shape the scanner finds (3 letters, 1 to 6 digits)", () => {
+  expect(parseTickets("TSK-1 TSK-000001 TSK-123456").valid).toEqual(["TSK-1", "TSK-000001", "TSK-123456"]);
+  expect(normalizeTicket("tsk-000001")).toBe("TSK-000001");
+  expect(normalizeTicket("TSK-123456")).toBe("TSK-123456");
+});
+
 test("blank input gives nothing", () => {
   expect(parseTickets("  \n ,; ")).toEqual({ valid: [], invalid: [], duplicates: [] });
 });

@@ -20,7 +20,7 @@ Credentials are never returned.
 - `GET /instances/{iid}/packages?ticket=` -> Page[PackageOut]; `PackageOut {id,name,version,enabled,description,asset_count,last_scanned_at,coverage:{assets_total,assets_with_dependency_errors,ratio}}`
 - `GET /instances/{iid}/packages/{name}/tree?path=&ticket=` -> lazy one level: `{nodes:[{kind:"folder"|"asset"|"group", key, label, asset_type?, asset_id?, child_count?}]}`; folders = namespace path segments; top level of a package is grouped by nothing (namespace folders preserved).
 - `GET /instances/{iid}/packages/{name}/tickets` -> `PackageTicketsOut {package, tickets:[{ticket, asset_count}]}`: the distinct change tickets of the package's non-removed assets, `asset_count` = how many of them carry the ticket; naturally sorted (prefix, then number: `XYZ-2` before `XYZ-10`); one grouped query. Takes no `ticket` filter: it always lists all of the package's tickets. 404 for an unknown instance or package (like `tree`); a package without tickets gives `tickets: []`.
-- `ticket` (optional, max 64 chars; on packages, package tree, assets list and search): keep only what carries this ticket number (from the `node_comment` change lines, the team's own convention, not an IS format). Matched whole and case-insensitively (`xyz-1234` finds `XYZ-1234`, not `XYZ-12340`); removed assets are ignored; an unknown ticket gives an empty page, not an error. Packages: only those with at least one such asset (`asset_count`/`coverage` stay package-wide). Tree: at every level only the folders that lead to such assets and the assets themselves; folder `child_count` counts only those. Search/assets: added to the other filters and to the text query.
+- `ticket` (optional, max 64 chars; on packages, package tree, assets list and search): keep only what carries this ticket number (found in `node_comment`: the change lines, the team's own convention, not an IS format, or free-form tickets such as `TSK-1234`). Matched whole and case-insensitively (`xyz-1234` finds `XYZ-1234`, not `XYZ-12340`); removed assets are ignored; an unknown ticket gives an empty page, not an error. Packages: only those with at least one such asset (`asset_count`/`coverage` stay package-wide). Tree: at every level only the folders that lead to such assets and the assets themselves; folder `child_count` counts only those. Search/assets: added to the other filters and to the text query.
 - `AssetOut {id,instance_id,package_name,qualified_name,namespace_path,name,asset_type,subtype,display_name,description,visibility,deprecated,version,tags,checksum,first_discovered_at,last_scanned_at,last_modified_at,extraction_status,extraction_error,references_error,dependents_error}`
 - `GET /assets/{id}` -> AssetOut + `raw` · `GET /instances/{iid}/assets?package=&type=&ticket=&limit=&offset=` -> Page[AssetOut]
 - `GET /search?q=&instance_id=&package=&type=&deprecated=&extraction_status=&ticket=&limit=&offset=` -> Page[AssetOut] (FTS5 + trigram fallback for substrings; ranks exact name first)
@@ -50,8 +50,8 @@ Credentials are never returned.
     truncated: bool, stats: {nodes,edges,unresolved} }
   ```
   Ticket seeds (level=package only): a seed `ticket:<TICKET>` stands for every package that holds a
-  non-removed asset carrying that ticket number (from the `node_comment` change lines, the team's own
-  convention, not an IS format; matched whole and case-insensitively, `ticket:xyz-1234` finds
+  non-removed asset carrying that ticket number (found in `node_comment`: change lines, the team's own
+  convention, not an IS format, or free-form tickets; matched whole and case-insensitively, `ticket:xyz-1234` finds
   `XYZ-1234`, never `XYZ-12340`). It can be mixed with plain package names. In a package seeded by a
   ticket only the entities with that ticket count as references: an edge counts only when each of its
   endpoints that lies in such a package is an entity with the ticket (a neighbour package's side is
