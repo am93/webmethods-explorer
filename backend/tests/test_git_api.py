@@ -171,6 +171,8 @@ def test_commits_list_paging_and_filters(client, setup):
     assert p2["items"][0]["sha"] == shas["s1"] and p2["offset"] == 2
     assert [c["sha"] for c in client.get(url, params={"q": "tsk-1"}).json()["items"]] == [shas["c2"]]
     assert client.get(url, params={"author": "bob"}).json()["total"] == 1
+    since = client.get(url, params={"since": "1970-01-01T00:20:00Z"}).json()  # 1200 s: c3 and m1
+    assert [c["sha"] for c in since["items"]] == [shas["m1"], shas["c3"]]
     assert client.get(url, params={"limit": 0}).status_code == 422
     assert client.get(url, params={"after": "abcdef"}).status_code == 422
 
@@ -229,6 +231,7 @@ def test_range_both_orders_ghosts_renames_and_unscanned_package(client, setup):
     assert set(a["ghosts"]) == {"ent:PkgA/a:two", "ent:PkgB/b:new", "ent:PkgB/b:mv"}
     pkgs = {p["name"]: p for p in a["packages"]}
     assert pkgs["PkgA"]["renamed_away"] == ["a:mv"]
+    assert pkgs["PkgA"]["change_count"] == pkgs["PkgA"]["entity_count"] + 1  # a:two + the moved a:mv
     # PkgD is not scanned and only pub/ changed: still a package because git has its manifest.v3
     assert pkgs["PkgD"]["package_level_change"] and pkgs["PkgD"]["paths"] == ["PkgD/pub/index.html"]
     assert not pkgs["PkgD"]["in_scan"] and pkgs["PkgD"]["entities"] == []

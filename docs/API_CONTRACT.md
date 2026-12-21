@@ -142,7 +142,7 @@ inside the diff) answer `200` with `complete:false` and a warning.
   Response `ChangesOut`:
   `{range:{kind:"commit"|"range", from_sha|null, to_sha, base_sha|null, linear}, complete, truncated,
   packages:[{id:"pkg:<name>", name, changed:true, state:"added"|"modified"|"deleted", package_level_change,
-  change_count, entity_count, package_level_files, paths:[<=20], renamed_away:[qualified name], in_scan,
+  change_count (= entities + package-level files + renamed_away), entity_count, package_level_files, paths:[<=20], renamed_away:[qualified name], in_scan,
   removed_in_scan, entities:[entity id]}],
   entities:[{id:"ent:<package>/<qualified_name>", asset_id|null, asset_ids, package, qualified_name, name, type|null,
   state:"added"|"modified"|"deleted"|"renamed", renamed_from:{package,qualified_name}|null, in_scan, removed_in_scan,

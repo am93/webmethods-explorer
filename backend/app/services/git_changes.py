@@ -239,7 +239,7 @@ def changes(s: Session, inst: IntegrationServerInstance, from_rev: str | None, t
     packages_out = [{
         "id": f"pkg:{p.name}", "name": p.name, "changed": True, "state": p.state,
         "package_level_change": bool(p.paths) or p.state != m.MODIFIED,
-        "change_count": p.entity_count + len(p.paths), "entity_count": p.entity_count,
+        "change_count": p.entity_count + len(p.paths) + len(p.renamed_away), "entity_count": p.entity_count,
         "package_level_files": len(p.paths), "paths": list(p.paths[:MAX_PATHS]),
         "renamed_away": list(p.renamed_away), "in_scan": p.in_scan, "removed_in_scan": p.removed_in_scan,
         "entities": by_pkg.get(p.name, []),
