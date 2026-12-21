@@ -651,3 +651,153 @@ def test_iso_date_fallbacks():
     assert gv._iso(0, 3600) == "1970-01-01T01:00:00+01:00"
     assert gv._iso(0, 10**9) == "1970-01-01T00:00:00+00:00"  # absurd offset -> UTC
     assert gv._iso(10**20, 0) == ""  # absurd time -> no date instead of a crash
+
+
+# ------------------------------------------------------------------------------------------- final review fixes
+
+
+def test_malformed_config_is_unsupported_with_fixed_message(built):
+    cfg = Path(built.repo.controldir()) / "config"
+    cfg.write_text(cfg.read_text() + "[core\n secret-value /very/private/path\n")
+    st = repo_status(_folder(built))
+    assert st.is_repo is False and st.error == "unsupported_repo"
+    msg = st.warnings[0].message
+    assert "private" not in msg and "secret" not in msg and "damaged" in msg
+    with pytest.raises(gv.UnsupportedRepository):
+        open_repository(_folder(built))
+
+
+def test_non_utf8_config_is_unsupported(built):
+    cfg = Path(built.repo.controldir()) / "config"
+    cfg.write_bytes(cfg.read_bytes() + b'[remote "\xff\xfe"]\n\turl = x\n')
+    st = repo_status(_folder(built))
+    assert st.error in (None, "unsupported_repo")  # dulwich may accept it; it must never raise
+
+
+def test_unsupported_extension_message_has_only_the_name(built):
+    _add_extension(built, "refStorage = /secret/place")
+    st = repo_status(_folder(built))
+    assert st.error == "unsupported_repo"
+    assert "refStorage" in st.warnings[0].message and "secret" not in st.warnings[0].message
+
+
+def test_dangling_gitfile_is_not_a_repo(tmp_path):
+    d = tmp_path / "wt"
+    d.mkdir()
+    (d / ".git").write_text("gitdir: /nonexistent/secret/path\n")
+    st = repo_status(d)
+    assert st.is_repo is False and st.error == "not_a_repo" and "secret" not in st.warnings[0].message
+    (d / ".git").write_text("badgitdir: nowhere\n")
+    assert repo_status(d).error in ("not_a_repo", "unsupported_repo")
+
+
+@pytest.mark.parametrize("content", [None, "", "garbage\n", "ref: refs/heads/../../x\n"])
+def test_unreadable_head_is_not_reported_as_detached(built, content):
+    head = Path(built.repo.controldir()) / "HEAD"
+    if content is None:
+        head.unlink()
+    else:
+        head.write_text(content)
+    st = repo_status(_folder(built))
+    if st.is_repo:
+        assert st.detached is False and st.head is None
+        codes = [w.code for w in st.warnings]
+        assert "head_unreadable" in codes or "no_commits" in codes
+        with open_repository(_folder(built)) as gr:
+            assert gr.commits().items == ()
+    else:
+        assert st.error in ("not_a_repo", "unsupported_repo")
+
+
+def test_truncated_history_explains_unknown_commits(built, monkeypatch):
+    monkeypatch.setattr(gv, "MAX_WALK", 3)
+    s = built.shas
+    with open_repository(_folder(built)) as gr:
+        with pytest.raises(BadRevision, match="truncated"):
+            gr.resolve(s["c1"][:10])
+        with pytest.raises(BadRevision, match="truncated"):
+            gr.order_range(s["c1"], s["c6"])
+        assert gr.order_range(s["c5"], s["c6"])[:2] == (s["c5"], s["c6"])
+    monkeypatch.setattr(gv, "MAX_WALK", 50_000)
+    with open_repository(_folder(built)) as gr, pytest.raises(BadRevision) as exc:
+        gr.resolve("0000000")
+    assert "truncated" not in str(exc.value)
+
+
+def test_early_stop_keeps_the_same_first_changes(tmp_path, monkeypatch):
+    b = RepoBuilder(tmp_path / "r")
+    b.commit("c1", {"t": b"file", "keep": b"k", "m/x": b"1"}, t=1)
+    names = ["a.b", "a-b", "a/x", "a/y/z", "a0", "ab", "A", "Z/q", "bé", "b~", "m/x", "m.x", "t/x"]
+    b.commit("c2", {**{n: n.encode() for n in names if n != "m/x"}, "m/x": b"2", "t": None}, t=2)
+    b.close()
+    with open_repository(b.path) as gr:
+        full = gr.changed_paths(None, b.shas["c2"]).changes
+    assert len(full) >= 14
+    assert [c.path for c in full] == sorted((c.path for c in full), key=lambda p: p.encode().split(b"/"))
+    for k in range(1, len(full) + 1):
+        monkeypatch.setattr(gv, "MAX_CHANGES", k)
+        with open_repository(b.path) as gr:
+            cs = gr.changed_paths(None, b.shas["c2"])
+        assert cs.changes == full[:k], k
+        assert cs.truncated is (k < len(full))
+
+
+def test_history_cache_keeps_only_subject_and_first_body_line(tmp_path):
+    b = RepoBuilder(tmp_path / "r")
+    b.commit("c1", {"a": b"1"}, t=1, message=b"Subj\n\nfirst body\nthird line TSK-9\n" + b"x" * 5000)
+    b.commit("c2", {"a": b"2"}, t=2, message=b"S" * 3000 + b"\n")
+    b.close()
+    with open_repository(b.path) as gr:
+        items = {c.sha: c for c in gr.commits().items}
+        assert gr.commits(text="first body").total == 1
+        assert gr.commits(text="TSK-9").total == 0  # only the subject and first body line are searched
+    c1, c2 = items[b.shas["c1"]], items[b.shas["c2"]]
+    assert (c1.subject, c1.body_first_line) == ("Subj", "first body")
+    assert len(c2.subject) <= gv._MAX_KEPT_MESSAGE
+    (recs, _, _), = gv._history_cache.values()
+    assert all(len(r.message) <= gv._MAX_KEPT_MESSAGE for r in recs)
+
+
+def test_concurrent_first_requests_walk_once(built, monkeypatch):
+    import threading
+
+    calls = []
+    orig = gv.GitRepository._walk
+
+    def slow_walk(self, head, shallow):
+        calls.append(head)
+        import time
+
+        time.sleep(0.05)
+        return orig(self, head, shallow)
+
+    monkeypatch.setattr(gv.GitRepository, "_walk", slow_walk)
+    results = []
+
+    def worker():
+        with open_repository(_folder(built)) as gr:
+            results.append(gr.commits().total)
+
+    threads = [threading.Thread(target=worker) for _ in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results == [8] * 5 and len(calls) == 1 and gv._walk_locks == {}
+
+
+def test_tree_lookups_are_memoised_per_instance(built, monkeypatch):
+    s = built.shas
+    with open_repository(_folder(built)) as gr:
+        assert gr.has_file(s["c2"], "PkgA/ns/a/flowOne/node.ndf") is True
+        assert gr.has_file(s["c2"], "PkgA/ns/a/flowOne") is False
+        reads = []
+        orig = gr._obj
+        monkeypatch.setattr(gr, "_obj", lambda sha: reads.append(sha) or orig(sha))
+        assert gr.has_file(s["c2"], "PkgA/ns/a/flowOne/node.ndf") is True
+        assert reads == []  # answered from the memo
+        assert gr.has_file(s["c2"], "PkgA/ns/a/svcTwo/node.ndf") is True
+        assert len(reads) == 1  # only the svcTwo tree is new; folder, PkgA, ns and a trees are memoised
+        reads.clear()
+        gr.changed_paths(None, s["c2"])
+        assert s["c2"].encode() not in reads  # commit -> folder tree is memoised too

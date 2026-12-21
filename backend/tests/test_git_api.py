@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from dulwich.repo import Repo
 
 from app.database.models import Asset, Dependency, IntegrationServerInstance, Package, Scan, utcnow
 from app.services import git_changes as svc
@@ -297,3 +298,69 @@ def test_api_never_writes_to_the_repository(client, setup):
     client.get(base + "/changes", params={"from": shas["c1"], "to": "HEAD"})
     client.get(base + "/changes", params={"to": "0" * 40})
     assert snapshot(repo_dir) == before
+
+
+# ------------------------------------------------------------------------------------------------ broken repositories, caps
+
+
+@pytest.mark.parametrize("damage", ["config", "extension", "gitfile"])
+def test_broken_repository_never_500(client, tmp_path, damage):
+    b, folder = _build(tmp_path)
+    b.close()
+    git_dir = tmp_path / "repo" / ".git"
+    if damage == "config":
+        (git_dir / "config").write_text((git_dir / "config").read_text() + "[core\n secret /private/x\n")
+        code = "unsupported_repo"
+    elif damage == "extension":
+        cfg = (git_dir / "config").read_text().replace("repositoryformatversion = 0",
+                                                         "repositoryformatversion = 1")
+        (git_dir / "config").write_text(cfg + "[extensions]\n\tsomethingNew = /private/x\n")
+        code = "unsupported_repo"
+    else:
+        for p in sorted(git_dir.rglob("*"), reverse=True):
+            p.unlink() if p.is_file() else p.rmdir()
+        git_dir.rmdir()
+        (tmp_path / "repo" / ".git").write_text("gitdir: /nonexistent/private/x\n")
+        code = "not_a_repo"
+    iid = _instance(client, folder)
+    st = client.get(f"/api/instances/{iid}/git/status")
+    assert st.status_code == 200
+    body = st.json()
+    assert body["is_repo"] is False and body["error"] == code and "private" not in body["message"]
+    for path, params in (("commits", {}), ("changes", {"to": b.shas["c2"]}),
+                         ("changes", {"from": b.shas["c1"], "to": b.shas["c2"]})):
+        r = client.get(f"/api/instances/{iid}/git/{path}", params=params)
+        assert r.status_code == 409, (path, r.text)
+        assert "private" not in r.json()["detail"]
+
+
+def test_changes_with_missing_objects(client, setup, monkeypatch):
+    iid, shas, _, repo_dir = setup
+    # a missing tree: the diff cannot be computed -> 200 with complete=false and a missing_objects warning
+    tree = Repo(str(repo_dir))
+    tid = tree.object_store[shas["c2"].encode()].tree.decode()
+    tree.close()
+    (repo_dir / ".git" / "objects" / tid[:2] / tid[2:]).unlink()
+    r = _changes(client, iid, to=shas["c2"])
+    assert r["complete"] is False and "missing_objects" in [w["code"] for w in r["warnings"]]
+    assert r["entities"] == [] and r["packages"] == []
+    # a MissingObjects error raised anywhere in the reader is a 409, never a 500
+    from app.gitview import repo as gv
+
+    def boom(self, *a, **k):
+        raise gv.MissingObjects("A git object is not available locally.")
+
+    monkeypatch.setattr(gv.GitRepository, "changed_range", boom)
+    r = client.get(f"/api/instances/{iid}/git/changes", params={"from": shas["c1"], "to": shas["c3"]})
+    assert r.status_code == 409 and r.json()["detail"] == "A git object is not available locally."
+
+
+def test_edge_cap_and_package_edges_from_the_cut_list(client, setup, monkeypatch):
+    iid, shas, _, _ = setup
+    monkeypatch.setattr(svc, "MAX_ENTITY_EDGES", 1)
+    r = _changes(client, iid, to=shas["c2"])
+    assert r["truncated"] and "too_many_edges" in [w["code"] for w in r["warnings"]]
+    assert [(e["source"], e["target"]) for e in r["entity_edges"]] == [("ent:PkgA/a:one", "ent:PkgB/b:svc")]
+    # package edges only aggregate the returned entity edges (not PkgB->PkgC / PkgC->PkgA)
+    assert [(e["source"], e["target"], e["count"]) for e in r["package_edges"]] == [("pkg:PkgA", "pkg:PkgB", 1)]
+    assert len(r["entities"]) == 3  # entities are not cut by the edge cap

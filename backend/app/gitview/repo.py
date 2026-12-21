@@ -40,7 +40,9 @@ MAX_LIMIT = 1000
 MAX_CHANGES = 20_000  # changed paths returned by one diff at most (ChangeSet.truncated when cut)
 EMPTY_TREE = "EMPTY"  # ``from_sha`` sentinel: compare with the empty tree (all of ``to_sha`` is added)
 _HISTORY_CACHE_SIZE = 4
-_MAX_MESSAGE = 4096  # bytes of each commit message kept for display/search
+_MAX_MESSAGE = 4096  # bytes of each commit message decoded (only subject + first body line are kept)
+_MAX_KEPT_MESSAGE = 1024  # characters kept per commit in the history cache (subject + first body line)
+_MAX_TREE_CACHE = 50_000  # tree objects memoised per GitRepository (one request)
 
 _FULL_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 _ABBREV_SHA = re.compile(r"^[0-9a-f]{4,64}$")
@@ -159,6 +161,11 @@ _Missing = MissingObjects  # internal alias; a GitViewError, so it never escapes
 _CORRUPT = (KeyError, MissingObjects, ObjectFormatException, ChecksumMismatch)
 
 
+_TRUNCATED_HINT = (
+    "{what} as far as it is listed: the branch history was truncated (too many commits, a shallow or "
+    "partial clone), so the commit may lie beyond the listed part."
+)
+
 _STATUS = {CHANGE_ADD: "added", CHANGE_DELETE: "deleted", CHANGE_MODIFY: "modified"}
 
 # Extensions that only matter to writers / fetchers; safe to ignore when reading existing objects.
@@ -188,6 +195,7 @@ class _ReadOnlyRepo(Repo):
 
 _history_cache: OrderedDict[tuple, tuple[tuple[_Rec, ...], bool, tuple[GitWarning, ...]]] = OrderedDict()
 _history_lock = threading.Lock()
+_walk_locks: dict[tuple, threading.Lock] = {}  # single flight: one walk per cache key at a time
 
 
 def _warn_shallow() -> GitWarning:
@@ -213,11 +221,25 @@ def open_repository(folder: str | os.PathLike[str]) -> GitRepository:
         repo = _ReadOnlyRepo.discover(real)
     except NotGitRepository as exc:
         raise NotARepository("The folder is not inside a git repository.") from exc
-    except (UnsupportedExtension, UnsupportedVersion, InvalidWorktreeConfiguration) as exc:
-        raise UnsupportedRepository(f"The git repository uses a feature that cannot be read: {exc}") from exc
-    except OSError as exc:
-        raise NotARepository("The git repository could not be read.") from exc
+    except UnsupportedExtension as exc:
+        raise UnsupportedRepository(
+            f"The git repository uses an extension that cannot be read ({_extension_name(exc)})."
+        ) from exc
+    except UnsupportedVersion as exc:
+        raise UnsupportedRepository("The git repository uses an unsupported format version.") from exc
+    except InvalidWorktreeConfiguration as exc:
+        raise UnsupportedRepository("The git repository has an invalid worktree configuration.") from exc
+    except Exception as exc:  # noqa: BLE001 - malformed config/gitfile (ValueError, FileFormatException, OSError...)
+        # Fixed text on purpose: dulwich messages may quote file contents or paths.
+        raise UnsupportedRepository(
+            "The git repository could not be read: its configuration or metadata is damaged or unsupported."
+        ) from exc
     try:
+        if not os.path.isdir(repo.controldir()) or not os.path.isdir(
+            os.path.join(repo.commondir(), "objects")
+        ):
+            # e.g. a ``.git`` file (submodule / worktree) pointing to a git dir that no longer exists
+            raise NotARepository("The folder's git metadata points to a repository that does not exist.")
         if repo.bare:
             raise NotARepository("The folder is inside a bare git repository (no working tree).")
         top = os.path.realpath(repo.path)
@@ -234,6 +256,13 @@ def open_repository(folder: str | os.PathLike[str]) -> GitRepository:
     except BaseException:
         repo.close()
         raise
+
+
+def _extension_name(exc: UnsupportedExtension) -> str:
+    """Only the extension's name (letters, digits, ``.-_``, at most 40 chars) - never a value or a path."""
+    raw = str(exc.args[0]) if exc.args else ""
+    name = re.match(r"[A-Za-z0-9._-]{1,40}", raw.strip())
+    return name.group(0) if name else "unknown"
 
 
 def repo_status(folder: str | os.PathLike[str]) -> RepoStatus:
@@ -255,6 +284,10 @@ class GitRepository:
         self._prefix: bytes | None = None
         self._prefix_warnings: tuple[GitWarning, ...] = ()
         self._shallow_set: frozenset[str] | None = None
+        # per-instance (= per request) memo of tree lookups; objects are immutable, so this is always valid
+        self._prefix_tree_memo: dict[str, bytes | None] = {}
+        self._tree_memo: dict[bytes, Tree] = {}
+        self._file_memo: dict[tuple[str, str], bool] = {}
 
     # -- lifecycle
 
@@ -270,18 +303,28 @@ class GitRepository:
     # -- basic facts
 
     def _head(self) -> tuple[str | None, str | None, bool]:
-        """(head sha, branch short name, detached)."""
+        """(head sha, branch short name, detached).
+
+        Detached only when HEAD itself holds a commit id. A missing / unreadable / malformed HEAD gives
+        ``(None, None, False)`` (see :meth:`status`, warning ``head_unreadable``); an unborn branch gives
+        ``(None, <branch>, False)``.
+        """
         try:
-            chain, sha = self._repo.refs.follow(b"HEAD")
-        except Exception:  # noqa: BLE001 - symref loop / unreadable ref: treat as unborn
+            raw = self._repo.refs.read_ref(b"HEAD")
+            if not raw:
+                return None, None, False
+            raw = raw.strip()
+            if raw.startswith(b"ref: "):
+                chain, sha = self._repo.refs.follow(b"HEAD")
+                if not chain:
+                    return None, None, False
+                branch = chain[-1].decode("utf-8", "replace").removeprefix("refs/heads/")
+                head = sha.decode("ascii", "replace").lower() if sha else None
+                return (head if head and _FULL_SHA.match(head) else None), branch, False
+            head = raw.decode("ascii", "replace").lower()
+            return (head, None, True) if _FULL_SHA.match(head) else (None, None, False)
+        except Exception:  # noqa: BLE001 - symref loop / unreadable ref
             return None, None, False
-        target = chain[-1] if chain else b"HEAD"
-        detached = target == b"HEAD"
-        branch = None
-        if not detached:
-            name = target.decode("utf-8", "replace")
-            branch = name.removeprefix("refs/heads/")
-        return (sha.decode("ascii") if sha else None), branch, detached
 
     def _shallow(self) -> frozenset[str]:
         """Shallow boundary commits. Read from the common dir too (linked worktrees keep it there)."""
@@ -370,23 +413,38 @@ class GitRepository:
         self._prefix_warnings = tuple(warnings)
         return self._prefix
 
+    def _tree(self, tree_id: bytes) -> Tree | None:
+        """Tree object (memoised for this instance); None when the id names something else."""
+        tree = self._tree_memo.get(tree_id)
+        if tree is None:
+            obj = self._obj(tree_id)
+            if not isinstance(obj, Tree):
+                return None
+            if len(self._tree_memo) >= _MAX_TREE_CACHE:
+                self._tree_memo.clear()
+            self._tree_memo[tree_id] = tree = obj
+        return tree
+
     def _prefix_tree(self, commit_sha: str) -> bytes | None:
-        """Tree id of the scanned folder in ``commit_sha`` (None if the folder is absent there)."""
+        """Tree id of the scanned folder in ``commit_sha`` (None if the folder is absent there). Memoised."""
+        if commit_sha in self._prefix_tree_memo:
+            return self._prefix_tree_memo[commit_sha]
         c = self._obj(commit_sha)
         if not isinstance(c, Commit):
             raise BadRevision("Not a commit.")
-        tree_id = c.tree
+        tree_id: bytes | None = c.tree
         prefix = self._resolve_prefix()
-        if not prefix:
-            return tree_id
-        for name in prefix.split(b"/"):
-            tree = self._obj(tree_id)
-            if not isinstance(tree, Tree) or name not in tree:
-                return None
+        for name in prefix.split(b"/") if prefix else ():
+            tree = self._tree(tree_id)  # type: ignore[arg-type]
+            if tree is None or name not in tree:
+                tree_id = None
+                break
             mode, sha = tree[name]
             if not stat.S_ISDIR(mode):
-                return None
+                tree_id = None
+                break
             tree_id = sha
+        self._prefix_tree_memo[commit_sha] = tree_id
         return tree_id
 
     def has_file(self, commit_sha: str, path: str) -> bool:
@@ -395,16 +453,23 @@ class GitRepository:
         False for a missing folder/file, a directory, an unknown commit or unavailable objects (never raises
         for those). Used to tell an asset directory (holds ``node.ndf``) from a plain folder.
         """
-        if not isinstance(commit_sha, str) or not _FULL_SHA.match(commit_sha):
+        if not isinstance(commit_sha, str) or not isinstance(path, str) or not _FULL_SHA.match(commit_sha):
             return False
+        key = (commit_sha, path)
+        hit = self._file_memo.get(key)
+        if hit is None:
+            hit = self._file_memo[key] = self._has_file(commit_sha, path)
+        return hit
+
+    def _has_file(self, commit_sha: str, path: str) -> bool:
         try:
             tree_id = self._prefix_tree(commit_sha)
             names = [n.encode("utf-8", "surrogateescape") for n in path.split("/") if n]
             if tree_id is None or not names:
                 return False
             for i, name in enumerate(names):
-                tree = self._obj(tree_id)
-                if not isinstance(tree, Tree) or name not in tree:
+                tree = self._tree(tree_id)
+                if tree is None or name not in tree:
                     return False
                 mode, tree_id = tree[name]
                 if stat.S_ISDIR(mode) != (i < len(names) - 1):
@@ -419,7 +484,11 @@ class GitRepository:
         shallow = bool(self._shallow())
         partial = self._partial()
         warnings = list(self._prefix_warnings)
-        if head is None:
+        if head is None and branch is None:
+            warnings.append(
+                GitWarning("head_unreadable", "The repository's current commit (HEAD) cannot be read.")
+            )
+        elif head is None:
             warnings.append(GitWarning("no_commits", "The current branch has no commits yet."))
         if shallow:
             warnings.append(_warn_shallow())
@@ -452,12 +521,22 @@ class GitRepository:
             if hit is not None:
                 _history_cache.move_to_end(key)
                 return hit
-        result = self._walk(head, shallow)
-        with _history_lock:
-            _history_cache[key] = result
-            _history_cache.move_to_end(key)
-            while len(_history_cache) > _HISTORY_CACHE_SIZE:
-                _history_cache.popitem(last=False)
+            walk_lock = _walk_locks.setdefault(key, threading.Lock())
+        with walk_lock:  # concurrent first requests for the same history wait for one walk
+            with _history_lock:
+                hit = _history_cache.get(key)
+                if hit is not None:
+                    return hit
+            try:
+                result = self._walk(head, shallow)
+                with _history_lock:
+                    _history_cache[key] = result
+                    _history_cache.move_to_end(key)
+                    while len(_history_cache) > _HISTORY_CACHE_SIZE:
+                        _history_cache.popitem(last=False)
+            finally:
+                with _history_lock:
+                    _walk_locks.pop(key, None)
         return result
 
     def _walk(
@@ -533,19 +612,14 @@ class GitRepository:
                         heapq.heappush(ready, (-recs[p].commit_time, p))
         return tuple(ordered), truncated, tuple(warnings)
 
-    def _touches(self, rec: _Rec, cache: dict[str, bytes | None]) -> bool | None:
-        def tree_of(sha: str) -> bytes | None:
-            if sha not in cache:
-                cache[sha] = self._prefix_tree(sha)
-            return cache[sha]
-
+    def _touches(self, rec: _Rec) -> bool | None:
         if rec.sha in self._shallow():
             return None
         try:
-            mine = tree_of(rec.sha)
+            mine = self._prefix_tree(rec.sha)
             if not rec.parents:
                 return mine is not None
-            return mine != tree_of(rec.parents[0])
+            return mine != self._prefix_tree(rec.parents[0])
         except (GitViewError, *_CORRUPT):
             return None
 
@@ -603,10 +677,7 @@ class GitRepository:
                 raise BadRevision("Unknown cursor commit.")
             offset = idx + 1
         page = filtered[offset : offset + limit]
-        tree_cache: dict[str, bytes | None] = {}
-        items = tuple(
-            _info(r, self._touches(r, tree_cache) if with_touches else None, r.sha in shallow) for r in page
-        )
+        items = tuple(_info(r, self._touches(r) if with_touches else None, r.sha in shallow) for r in page)
         return CommitPage(
             items=items,
             total=len(filtered),
@@ -640,10 +711,14 @@ class GitRepository:
         head, _, _ = self._head()
         if head is None:
             raise BadRevision("Unknown commit.")
-        recs, _, _ = self._history(head)
+        recs, truncated, _ = self._history(head)
         matches = [r.sha for r in recs if r.sha.startswith(value)]
-        if len(matches) != 1:
-            raise BadRevision("Unknown commit." if not matches else "Ambiguous abbreviated commit id.")
+        if len(matches) > 1:
+            raise BadRevision("Ambiguous abbreviated commit id.")
+        if not matches:
+            raise BadRevision(
+                _TRUNCATED_HINT.format(what="Unknown commit") if truncated else "Unknown commit."
+            )
         return matches[0]
 
     def order_range(self, a: str, b: str) -> tuple[str, str, bool]:
@@ -659,9 +734,11 @@ class GitRepository:
         head, _, _ = self._head()
         if head is None:
             raise BadRevision("The current branch has no commits.")
-        recs, _, _ = self._history(head)
+        recs, truncated, _ = self._history(head)
         pos = {r.sha: i for i, r in enumerate(recs)}
         if sa not in pos or sb not in pos:
+            if truncated:
+                raise BadRevision(_TRUNCATED_HINT.format(what="The commit is not on the current branch"))
             raise BadRevision("The commit is not on the current branch.")
         older, newer = (sa, sb) if pos[sa] >= pos[sb] else (sb, sa)
         if older == newer:
@@ -762,7 +839,11 @@ class GitRepository:
             new_tree = self._prefix_tree(to)
             changes: list[FileChange] = []
             if old_tree != new_tree:
+                # tree_changes walks both trees depth-first, each level in name order, i.e. in the order of
+                # _path_key; so the first MAX_CHANGES + 1 changes are also the first ones after sorting.
                 for ch in tree_changes(self._repo.object_store, old_tree, new_tree):
+                    if len(changes) > MAX_CHANGES:
+                        break
                     status = _STATUS.get(ch.type)
                     if status is None:  # unchanged / rename / copy cannot occur with renames off
                         continue
@@ -781,7 +862,7 @@ class GitRepository:
             raise
         except _CORRUPT:
             return self._incomplete(base, to, _warn_missing())
-        changes.sort(key=lambda c: c.path)
+        changes.sort(key=_path_key)
         truncated = len(changes) > MAX_CHANGES
         if truncated:
             changes = changes[:MAX_CHANGES]
@@ -799,6 +880,11 @@ class GitRepository:
 
 
 # --------------------------------------------------------------------------------------------- helpers
+
+
+def _path_key(change: FileChange) -> tuple[bytes, ...]:
+    """Sort key: path components as bytes (``a/x`` before ``a-b``), the order dulwich's tree walk yields."""
+    return tuple(change.path.encode("utf-8", "surrogateescape").split(b"/"))
 
 
 def _match_insensitive(tree: Tree, name: bytes) -> bytes | None:
@@ -836,8 +922,15 @@ def _record(sha: str, c: Commit) -> _Rec:
         author_tz=int(c.author_timezone),
         author=name.decode("utf-8", "replace").strip(),
         email=email.decode("utf-8", "replace").strip(),
-        message=text,
+        message=_compact_message(text),
     )
+
+
+def _compact_message(text: str) -> str:
+    """Subject + first body line only (what the UI shows and searches), at most _MAX_KEPT_MESSAGE chars."""
+    subject, body = _split_message(text)
+    subject = subject[: _MAX_KEPT_MESSAGE - 2]
+    return (subject + "\n\n" + body)[:_MAX_KEPT_MESSAGE] if body else subject
 
 
 def _split_message(message: str) -> tuple[str, str]:
