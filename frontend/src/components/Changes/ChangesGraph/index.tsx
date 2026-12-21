@@ -48,6 +48,8 @@ function Header({ changes, status }: { changes: ChangesOut; status: GitStatusOut
       </p>
       <p className="flex items-center gap-1.5 text-[11px] text-muted">
         <Info size={12} aria-hidden className="shrink-0" />
+        {/* The view asks for a scan before it shows this pane (Changes/index.tsx), so a missing scan here only
+            happens when the scan was deleted between the status and this request. */}
         {scan ? (
           <span>Dependencies are taken from the last scan, not from the selected commit. Last scan: {scanDate(scan.ended_at)}.</span>
         ) : (

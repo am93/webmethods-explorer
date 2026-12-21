@@ -53,8 +53,8 @@ alive in the last scan is marked as a ghost too, but keeps its arrows.
 
 Types and dependencies are **not** read from the selected commit; they come from the last finished scan of the
 instance. The banner above the graph says so and shows the scan time. If the scan is older than the commits, or the
-code was changed after it, arrows can be missing or stale: re-scan to refresh them. Without a finished scan no
-arrows are shown and every changed entity is a ghost.
+code was changed after it, arrows can be missing or stale: re-scan to refresh them. Without a finished scan the
+tab shows no history or graph: it asks you to run a scan first (with an "Open scans" button).
 
 ## Limits
 
@@ -65,7 +65,7 @@ arrows are shown and every changed entity is a ghost.
 | Changed entities returned | 2,000 (sorted by package, name) | package totals stay complete; "n more not shown" |
 | Entity dependencies returned | 10,000 | rest dropped, warning |
 | Paths listed per package/entity | 20 | counts stay exact |
-| Graph boxes/arrows drawn with the full layout | about 150 / 150 | larger graphs use a plain grid with straight arrows; close packages for the full layout |
+| Graph boxes/arrows drawn with the full layout | 150 boxes / 150 arrows (80 arrows while a package is open) | larger graphs use a plain grid with straight arrows; close packages for the full layout |
 
 When the entity or dependency cap is hit, package arrows are computed **from the entity arrows that were
 returned**, so they can be fewer than in a full result.
