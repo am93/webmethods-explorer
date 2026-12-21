@@ -127,13 +127,78 @@ test("shows the last change date and the tickets; clicking a ticket sets the Tic
   expect(selectionStore.getState().ticketFilter).toBe("XYZ-2000");
 });
 
-test("no change info: the Last change and Tickets fields are hidden", async () => {
-  stub({ ...base, last_change_date: null, tickets: [] }, { items: [], truncated: false }, { items: [], truncated: false });
+test("no change info: Last change is hidden, Tickets shows '-' like Tags", async () => {
+  stub({ ...base, last_change_date: null, tickets: [], tags: [] }, { items: [], truncated: false }, { items: [], truncated: false });
   selectionStore.focusAsset("a1");
   mount();
   expect(await screen.findByText("Does things")).toBeInTheDocument();
   expect(screen.queryByText("Last change")).toBeNull();
-  expect(screen.queryByText("Tickets")).toBeNull();
+  const label = screen.getByText("Tickets");
+  expect(label.nextElementSibling).toHaveTextContent(/^-$/);
+  expect(screen.queryByRole("button", { name: /Filter by ticket/ })).toBeNull();
+});
+
+const PKG = {
+  id: "p1", name: "AcmePkg", version: "2.3", enabled: true, description: null, asset_count: 3,
+  last_scanned_at: null, coverage: { assets_total: 3, assets_with_dependency_errors: 0, ratio: 1 },
+};
+
+function stubPackage(tickets: { ticket: string; asset_count: number }[] | number) {
+  const urls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    urls.push(url);
+    if (url.includes("/packages/AcmePkg/tickets")) {
+      return typeof tickets === "number"
+        ? new Response("boom", { status: tickets })
+        : new Response(JSON.stringify({ package: "AcmePkg", tickets }));
+    }
+    if (url.includes("with_errors=true")) return new Response(JSON.stringify({ items: [], total: 0, limit: 200, offset: 0 }));
+    return new Response(JSON.stringify({ items: [PKG], total: 1, limit: 500, offset: 0 }));
+  }));
+  selectionStore.setInstance("i");
+  selectionStore.setActivePackage("AcmePkg");
+  return urls;
+}
+
+test("package details list the distinct tickets of the package with entity counts; a click sets the Ticket filter", async () => {
+  const urls = stubPackage([{ ticket: "XYZ-2", asset_count: 1 }, { ticket: "XYZ-1234", asset_count: 3 }]);
+  mount();
+  const sec = await screen.findByRole("region", { name: "Change tickets" });
+  const chip = await within(sec).findByRole("button", { name: "Show only packages and assets with XYZ-1234 (3 entities in this package)" });
+  expect(chip).toHaveTextContent("XYZ-1234 · 3");
+  expect(within(sec).getByRole("button", { name: "Show only packages and assets with XYZ-2 (1 entity in this package)" })).toHaveTextContent("XYZ-2 · 1");
+  expect(within(sec).getByText("Change tickets (2)")).toBeInTheDocument();
+  // server order (natural) is kept
+  expect(within(sec).getAllByRole("button").map((b) => b.textContent)).toEqual(["XYZ-2 · 1", "XYZ-1234 · 3"]);
+  fireEvent.click(chip);
+  expect(selectionStore.getState().ticketFilter).toBe("XYZ-1234");
+  expect(selectionStore.getState().activePackage).toBe("AcmePkg"); // the package stays selected
+  expect(urls.some((u) => u.endsWith("/api/instances/i/packages/AcmePkg/tickets"))).toBe(true);
+});
+
+test("package details: empty state when the package has no tickets", async () => {
+  stubPackage([]);
+  mount();
+  expect(await screen.findByText("No change tickets found in this package.")).toBeInTheDocument();
+  expect(screen.getByText("Change tickets (0)")).toBeInTheDocument();
+});
+
+test("package details: a failed ticket request is shown, not hidden", async () => {
+  stubPackage(500);
+  mount();
+  expect(await screen.findByText(/Could not load the tickets/)).toBeInTheDocument();
+});
+
+test("package details cap the tickets at 30 with a '+N more' expander", async () => {
+  stubPackage(Array.from({ length: 34 }, (_, i) => ({ ticket: `XYZ-${i + 1}`, asset_count: 1 })));
+  mount();
+  const sec = await screen.findByRole("region", { name: "Change tickets" });
+  await within(sec).findByText("Change tickets (34)");
+  expect(within(sec).getAllByRole("button", { name: /^Show only packages/ })).toHaveLength(30);
+  fireEvent.click(within(sec).getByRole("button", { name: "+4 more" }));
+  expect(within(sec).getAllByRole("button", { name: /^Show only packages/ })).toHaveLength(34);
+  fireEvent.click(within(sec).getByRole("button", { name: "Show fewer" }));
+  expect(within(sec).getAllByRole("button", { name: /^Show only packages/ })).toHaveLength(30);
 });
 
 test("fmtDate shows an ISO date as a local calendar date", () => {

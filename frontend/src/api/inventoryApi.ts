@@ -49,6 +49,7 @@ const realApi: InventoryApi = {
   },
   packageTree: (iid, pkg, path, ticket) =>
     get(`/api/instances/${enc(iid)}/packages/${enc(pkg)}/tree?path=${enc(path)}${ticketParam(ticket)}`),
+  packageTickets: (iid, pkg) => get(`/api/instances/${enc(iid)}/packages/${enc(pkg)}/tickets`),
   asset: (id) => get(`/api/assets/${enc(id)}`),
   search: (q) => get(`/api/search?${buildSearchParams(q)}`),
   problemAssets: (iid, pkg, limit) =>

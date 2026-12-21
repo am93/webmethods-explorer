@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query
 
 from app.api.deps import SessionDep
-from app.api.schemas import MAX_LIMIT, PackageOut, Page, TreeOut
+from app.api.schemas import MAX_LIMIT, PackageOut, PackageTicketsOut, Page, TreeOut
 from app.database import repository as repo
 
 router = APIRouter(prefix="/api/instances/{iid}/packages", tags=["packages"])
@@ -41,3 +41,13 @@ def package_tree(
     if not repo.package_exists(s, iid, name):
         raise HTTPException(404, "Package not found")
     return TreeOut(nodes=repo.package_tree(s, iid, name, path, ticket))
+
+
+@router.get("/{name}/tickets", response_model=PackageTicketsOut)
+def package_tickets(iid: str, name: str, s: SessionDep):
+    """Distinct change tickets of the package's entities. Takes no ``ticket`` filter on purpose:
+    the package details always list all of the package's tickets."""
+    _inst(s, iid)
+    if not repo.package_exists(s, iid, name):
+        raise HTTPException(404, "Package not found")
+    return PackageTicketsOut(package=name, tickets=repo.package_tickets(s, iid, name))

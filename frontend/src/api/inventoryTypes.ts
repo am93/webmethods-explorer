@@ -29,6 +29,18 @@ export interface PackageOut {
   coverage: { assets_total: number; assets_with_dependency_errors: number; ratio: number };
 }
 
+/** A change ticket of a package's entities and how many of them (non-removed) carry it. */
+export interface PackageTicket {
+  ticket: string;
+  asset_count: number;
+}
+
+export interface PackageTicketsOut {
+  package: string;
+  /** Naturally sorted: by prefix, then by number (XYZ-2 before XYZ-10). */
+  tickets: PackageTicket[];
+}
+
 export interface TreeNode {
   kind: "folder" | "asset" | "group";
   key: string;
@@ -121,6 +133,8 @@ export interface InventoryApi {
   listPackages(instanceId: string, ticket?: string): Promise<Page<PackageOut>>;
   /** `ticket` (optional): only the assets with that ticket number and the folders leading to them. */
   packageTree(instanceId: string, pkg: string, path: string, ticket?: string): Promise<TreeResponse>;
+  /** Distinct tickets of the package's entities with entity counts; ignores any Ticket filter. */
+  packageTickets(instanceId: string, pkg: string): Promise<PackageTicketsOut>;
   asset(id: string): Promise<AssetDetail>;
   search(query: SearchQuery): Promise<Page<AssetOut>>;
   assetTypes(instanceId: string): Promise<AssetTypeCount[]>;

@@ -140,3 +140,59 @@ def test_asset_list_ticket(client, tk):
     assert r["total"] == 3 and len(r["items"]) == 1
     assert client.get(f"/api/instances/{tk['a']}/assets", params={"ticket": "XYZ-100"}).json()["total"] == 0
     assert client.get(f"/api/instances/{tk['a']}/assets").json()["total"] == 7  # removed excluded
+
+
+# ------------------------------------------------- package tickets (package details)
+
+
+def ptk(client, iid, pkg, status=200):
+    r = client.get(f"/api/instances/{iid}/packages/{pkg}/tickets")
+    assert r.status_code == status, r.text
+    return r.json()
+
+
+def test_package_tickets_distinct_with_counts(client, tk):
+    body = ptk(client, tk["a"], "PkgOne")
+    assert body["package"] == "PkgOne"
+    assert body["tickets"] == [{"ticket": "XYZ-1", "asset_count": 3}, {"ticket": "XYZ-2", "asset_count": 2}]
+
+
+def test_package_tickets_exclude_removed_assets(client, tk):
+    # billing:gone (removed) carries XYZ-1: not listed
+    assert ptk(client, tk["a"], "PkgTwo")["tickets"] == [{"ticket": "XYZ-10", "asset_count": 1}]
+
+
+def test_package_tickets_instance_isolation_and_empty(client, tk):
+    assert ptk(client, tk["a"], "PkgThree")["tickets"] == []  # B's PkgThree has XYZ-1
+    assert ptk(client, tk["b"], "PkgThree")["tickets"] == [{"ticket": "XYZ-1", "asset_count": 1}]
+
+
+def test_package_tickets_unknown_package_or_instance_404(client, tk):
+    ptk(client, tk["a"], "NoSuchPkg", status=404)
+    ptk(client, "no-such-instance", "PkgOne", status=404)
+
+
+def test_package_tickets_ignore_ticket_filter(client, tk):
+    r = client.get(f"/api/instances/{tk['a']}/packages/PkgOne/tickets", params={"ticket": "XYZ-2"})
+    assert [t["ticket"] for t in r.json()["tickets"]] == ["XYZ-1", "XYZ-2"]
+
+
+def test_package_tickets_natural_sort_and_many(client, tk):
+    sf = client.app.state.session_factory
+    with sf() as s:
+        s.add(Package(instance_id=tk["a"], name="Big", version="1", enabled=True))
+        a = mk_asset(s, tk["a"], "Big", "big:one")
+        _tag(s, a, "XYZ-10", "XYZ-2", "ABC-5", "XYZ-100", "AB1-3")
+        for i in range(600):  # many assets and tickets
+            _tag(s, mk_asset(s, tk["a"], "Big", f"big:n{i}"), f"QQQ-{i}", "XYZ-2")
+        s.commit()
+    got = ptk(client, tk["a"], "Big")["tickets"]
+    assert [t["ticket"] for t in got[:5]] == ["AB1-3", "ABC-5", "QQQ-0", "QQQ-1", "QQQ-2"]
+    assert [t["ticket"] for t in got[-3:]] == ["XYZ-2", "XYZ-10", "XYZ-100"]
+    assert len(got) == 605
+    assert next(t for t in got if t["ticket"] == "XYZ-2")["asset_count"] == 601
+
+
+def test_ticket_sort_key():
+    from app.database.repository import ticket_sort_key
+    assert sorted(["XYZ-10", "XYZ-9", "AB-100", "ODD"], key=ticket_sort_key) == ["AB-100", "ODD", "XYZ-9", "XYZ-10"]

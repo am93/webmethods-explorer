@@ -1,4 +1,4 @@
-import { normalizeTicket, parseTickets } from "./tickets";
+import { compareTickets, normalizeTicket, parseTickets } from "./tickets";
 
 test("splits on spaces, commas, semicolons and newlines and upper-cases", () => {
   expect(parseTickets("xyz-1, XYZ-2;ops-3\nAB1-4\t  DEV-5").valid).toEqual(["XYZ-1", "XYZ-2", "OPS-3", "AB1-4", "DEV-5"]);
@@ -25,4 +25,8 @@ test("normalizeTicket trims and validates", () => {
   expect(normalizeTicket("  xyz-1234 ")).toBe("XYZ-1234");
   expect(normalizeTicket("")).toBeNull();
   expect(normalizeTicket("XYZ 1234")).toBeNull();
+});
+
+test("compareTickets orders by prefix, then number", () => {
+  expect(["XYZ-10", "XYZ-2", "ABC-5", "XYZ-100", "AB1-3"].sort(compareTickets)).toEqual(["AB1-3", "ABC-5", "XYZ-2", "XYZ-10", "XYZ-100"]);
 });

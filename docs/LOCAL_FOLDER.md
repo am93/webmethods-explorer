@@ -54,7 +54,11 @@ the server does not produce or validate it, and lines that do not match are simp
 untouched). Per asset the app stores the **latest date** found and **all ticket numbers** (upper-cased, so `xyz-1234`
 and `XYZ-1234` are the same ticket).
 
-* **Details**: the asset detail panel shows *Last change* and the ticket chips.
+* **Details**: the asset detail panel shows *Last change* and the ticket chips (*Tickets* shows `-` when the asset has
+  none). The package detail panel lists **Change tickets**: the distinct tickets of the package's (non-removed)
+  entities, naturally sorted, each with the number of entities carrying it (`XYZ-1234 · 3`); the first 30 are shown
+  with a *+N more* expander, and a package without any says so. It always lists all of the package's tickets, also
+  while a Ticket filter is active. Clicking any ticket chip sets the Ticket filter; the package or asset stays selected.
 * **Ticket filter** (left panel): type a whole ticket name (case-insensitive, no partial match, e.g. `XYZ-1234`). The
   package list then shows only packages that have at least one asset with that ticket, expanding a package shows only
   those assets (and the folders leading to them), and search results are restricted the same way. The API takes

@@ -7,6 +7,21 @@ export function normalizeTicket(text: string): string | null {
   return TICKET_RE.test(t) ? t.toUpperCase() : null;
 }
 
+const TICKET_KEY_RE = /^([A-Za-z][A-Za-z0-9]*)-([0-9]+)$/;
+
+/** Natural ticket order like the backend: by prefix, then by number (XYZ-2 before XYZ-10); other text after
+ * the well-formed tickets of the same prefix. */
+export function compareTickets(a: string, b: string): number {
+  const ma = TICKET_KEY_RE.exec(a);
+  const mb = TICKET_KEY_RE.exec(b);
+  const pa = ma ? ma[1] : a;
+  const pb = mb ? mb[1] : b;
+  if (pa !== pb) return pa < pb ? -1 : 1;
+  if (ma && mb) return Number(ma[2]) - Number(mb[2]) || (a < b ? -1 : a > b ? 1 : 0);
+  if (ma || mb) return ma ? -1 : 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 export interface ParsedTickets {
   /** New, valid, upper-cased tickets in input order (no duplicates). */
   valid: string[];

@@ -6,6 +6,7 @@ import type {
   PackageOut,
   TreeNode,
 } from "../../api/inventoryTypes";
+import { compareTickets } from "../ReleaseCheck/tickets";
 
 const NOW = "2026-05-01T10:00:00Z";
 
@@ -126,6 +127,12 @@ export const mockInventoryApi: InventoryApi = {
     return { items, total: items.length, limit: 500, offset: 0 };
   },
   packageTree: async (_i, pkg, path, ticket) => ({ nodes: treeChildren(pkg, path, ticket) }),
+  packageTickets: async (_i, pkg) => {
+    const counts = new Map<string, number>();
+    for (const a of MOCK_ASSETS) if (a.package_name === pkg) for (const t of a.tickets) counts.set(t, (counts.get(t) ?? 0) + 1);
+    const tickets = [...counts].map(([ticket, asset_count]) => ({ ticket, asset_count })).sort((x, y) => compareTickets(x.ticket, y.ticket));
+    return { package: pkg, tickets };
+  },
   asset: async (id) => {
     const a = MOCK_ASSETS.find((x) => x.id === id);
     if (!a) throw new Error(`asset ${id}: HTTP 404`);

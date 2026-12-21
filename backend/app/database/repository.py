@@ -182,6 +182,28 @@ def package_tree(
     return nodes
 
 
+_TICKET_KEY_RE = re.compile(r"^([A-Z][A-Z0-9]*)-([0-9]+)$")
+
+
+def ticket_sort_key(ticket: str) -> tuple:
+    """Natural order of ticket numbers: by prefix, then by number (``XYZ-2`` before ``XYZ-10``).
+    Anything not shaped like a ticket sorts after the prefix group by plain text."""
+    m = _TICKET_KEY_RE.match(ticket)
+    return (m.group(1), 0, int(m.group(2)), ticket) if m else (ticket, 1, 0, ticket)
+
+
+def package_tickets(s: Session, iid: str, package: str) -> list[dict]:
+    """Distinct tickets of the package's non-removed assets with how many of them carry each one,
+    naturally sorted. One grouped query (``asset_ticket`` joined to ``asset``), no IN list."""
+    rows = s.execute(
+        select(AssetTicket.ticket, func.count(Asset.id))
+        .join(Asset, Asset.id == AssetTicket.asset_id)
+        .where(*_asset_alive(iid), Asset.package_name == package, AssetTicket.instance_id == iid)
+        .group_by(AssetTicket.ticket)
+    ).all()
+    return [{"ticket": t, "asset_count": n} for t, n in sorted(rows, key=lambda r: ticket_sort_key(r[0]))]
+
+
 # ------------------------------------------------------------------- assets
 
 

@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
 import { parseTs } from "../../api/time";
 import type { AssetDetail, AssetOut, Confidence, DependencyOut } from "../../api/inventoryTypes";
-import { PROBLEM_LIMIT, useAsset, useAssetDependencies, usePackages, useProblemAssets } from "../../hooks/useInventory";
+import { PROBLEM_LIMIT, useAsset, useAssetDependencies, usePackageTickets, usePackages, useProblemAssets } from "../../hooks/useInventory";
 import { addPackageToGraph } from "../PackageTree/addPackage";
 import { selectionStore, useSelection } from "../../stores/selectionStore";
 import { AssetTypeIcon, ExtractionBadge } from "../PackageTree/assetIcon";
@@ -115,6 +115,58 @@ function DependencyRow({ dep, direction }: { dep: DependencyOut; direction: "out
   );
 }
 
+/** A ticket chip; a click sets the Ticket filter (tree + search), the details selection stays. */
+function TicketChip({ ticket, title, label, children }: { ticket: string; title: string; label: string; children: ReactNode }) {
+  return (
+    <button
+      onClick={() => selectionStore.setTicketFilter(ticket)}
+      title={title}
+      aria-label={label}
+      className="rounded bg-line px-1.5 font-mono text-[11px] hover:bg-accent/25 hover:text-ink"
+    >
+      {children}
+    </button>
+  );
+}
+
+export const PACKAGE_TICKET_CAP = 30;
+
+/** Distinct change tickets of the package's entities, with how many entities carry each one. */
+function PackageTickets({ instanceId, pkg }: { instanceId: string | null; pkg: string }) {
+  const { data, isLoading, error } = usePackageTickets(instanceId, pkg);
+  const [all, setAll] = useState(false);
+  const tickets = data?.tickets ?? [];
+  const shown = all ? tickets : tickets.slice(0, PACKAGE_TICKET_CAP);
+  return (
+    <section aria-label="Change tickets">
+      <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted">
+        Change tickets{data ? ` (${tickets.length})` : ""}
+      </h3>
+      {isLoading && <div className="text-xs text-muted">Loading tickets…</div>}
+      {error && <div className="text-xs text-red-400">Could not load the tickets: {(error as Error).message}</div>}
+      {data && tickets.length === 0 && <div className="text-xs text-muted">No change tickets found in this package.</div>}
+      {shown.length > 0 && (
+        <div className="flex flex-wrap gap-1">
+          {shown.map(({ ticket, asset_count }) => {
+            const ent = `${asset_count} ${asset_count === 1 ? "entity" : "entities"} in this package`;
+            return (
+              <TicketChip key={ticket} ticket={ticket} title={`Show only packages and assets with ${ticket} (${ent})`}
+                label={`Show only packages and assets with ${ticket} (${ent})`}>
+                {ticket} <span className="text-muted">· {asset_count}</span>
+              </TicketChip>
+            );
+          })}
+        </div>
+      )}
+      {tickets.length > PACKAGE_TICKET_CAP && (
+        <button className="mt-1 text-xs text-accent hover:underline" onClick={() => setAll((v) => !v)}>
+          {all ? "Show fewer" : `+${tickets.length - PACKAGE_TICKET_CAP} more`}
+        </button>
+      )}
+    </section>
+  );
+}
+
 function Details({ asset }: { asset: AssetDetail }) {
   return (
     <div className="flex flex-col gap-4 p-3 text-sm">
@@ -146,23 +198,17 @@ function Details({ asset }: { asset: AssetDetail }) {
         <Field label="Last scanned">{fmt(asset.last_scanned_at)}</Field>
         <Field label="Last modified">{fmt(asset.last_modified_at)}</Field>
         {asset.last_change_date && <Field label="Last change">{fmtDate(asset.last_change_date)}</Field>}
-        {(asset.tickets ?? []).length > 0 && (
-          <Field label="Tickets">
+        <Field label="Tickets">
+          {(asset.tickets ?? []).length > 0 ? (
             <span className="flex flex-wrap gap-1">
               {(asset.tickets ?? []).map((t) => (
-                <button
-                  key={t}
-                  onClick={() => selectionStore.setTicketFilter(t)}
-                  title={`Show only packages and assets with ${t}`}
-                  aria-label={`Filter by ticket ${t}`}
-                  className="rounded bg-line px-1.5 font-mono text-[11px] hover:bg-accent/25 hover:text-ink"
-                >
+                <TicketChip key={t} ticket={t} title={`Show only packages and assets with ${t}`} label={`Filter by ticket ${t}`}>
                   {t}
-                </button>
+                </TicketChip>
               ))}
             </span>
-          </Field>
-        )}
+          ) : "-"}
+        </Field>
         <Field label="Checksum"><span className="font-mono text-[11px]">{asset.checksum ?? "-"}</span></Field>
       </dl>
 
@@ -241,6 +287,7 @@ function PackageDetails({ name }: { name: string }) {
         </Field>
         {pkg.description && <Field label="Description">{pkg.description}</Field>}
       </dl>
+      <PackageTickets key={pkg.name} instanceId={instanceId} pkg={pkg.name} />
       <ProblemAssets instanceId={instanceId} pkg={pkg.name} />
       <div>
         <button className="rounded border border-line px-2 py-1 text-xs hover:bg-line disabled:opacity-50" onClick={() => setMsg(addPackageToGraph(pkg.name))}>

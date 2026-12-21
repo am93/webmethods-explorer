@@ -93,6 +93,16 @@ class TreeOut(BaseModel):
     nodes: list[TreeNode]
 
 
+class PackageTicket(BaseModel):
+    ticket: str
+    asset_count: int  # non-removed assets of the package carrying this ticket
+
+
+class PackageTicketsOut(BaseModel):
+    package: str
+    tickets: list[PackageTicket]  # naturally sorted (prefix, then number)
+
+
 class AssetOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str

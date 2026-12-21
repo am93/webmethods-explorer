@@ -179,3 +179,10 @@ test("the ticket is trimmed and upper-cased before it is sent, so it shares the 
   expect(spy.mock.calls.some((c) => c[1] === "xyz-1234")).toBe(false);
   spy.mockRestore();
 });
+
+test("mock inventory: package tickets are distinct, counted per entity and naturally sorted", async () => {
+  expect(await mockInventoryApi.packageTickets("inst-1", "OrderPkg")).toEqual({
+    package: "OrderPkg", tickets: [{ ticket: "XYZ-1234", asset_count: 2 }, { ticket: "XYZ-2000", asset_count: 1 }],
+  });
+  expect((await mockInventoryApi.packageTickets("inst-1", "NoSuchPkg")).tickets).toEqual([]);
+});
