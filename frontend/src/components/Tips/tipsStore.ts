@@ -7,7 +7,8 @@ export const TIPS_STORAGE_KEY = "wm-explorer-tips";
  * Tips are on by default, except under vitest: there nothing is stored and the default is off, so the existing tests
  * never meet a random tip. Tests of the tip itself store "on" and call `tipsStore.refresh()`.
  */
-export const DEFAULT_TIPS_ENABLED = import.meta.env.MODE !== "test";
+export const defaultTipsEnabled = (mode: string): boolean => mode !== "test";
+export const DEFAULT_TIPS_ENABLED = defaultTipsEnabled(import.meta.env.MODE);
 
 /** Storage can be missing, blocked or hold junk: fall back to the default. */
 export function readTipsEnabled(): boolean {

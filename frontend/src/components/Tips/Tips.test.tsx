@@ -1,9 +1,12 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../../App";
+import SettingsDialog from "../Settings/SettingsDialog";
+import { renderWithClient, stubFetch } from "../Instances/testUtils";
 import { TIPS, pickTip, type Tip } from "./tips";
 import TipOfTheDay from "./TipOfTheDay";
 import TipsSetting from "./TipsSetting";
-import { DEFAULT_TIPS_ENABLED, TIPS_STORAGE_KEY, readTipsEnabled, tipsStore } from "./tipsStore";
+import { DEFAULT_TIPS_ENABLED, TIPS_STORAGE_KEY, defaultTipsEnabled, readTipsEnabled, tipsStore } from "./tipsStore";
 
 const setStored = (v: string | null) => {
   if (v === null) localStorage.removeItem(TIPS_STORAGE_KEY);
@@ -20,6 +23,7 @@ const FEW: Tip[] = [
 ];
 
 beforeEach(() => setStored("on"));
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("tip list", () => {
   it("has unique ids, non-empty texts and enough tips per category", () => {
@@ -28,6 +32,7 @@ describe("tip list", () => {
     for (const t of TIPS) {
       expect(t.id).toMatch(/^[a-z0-9-]+$/);
       expect(t.text.trim().length).toBeGreaterThan(20);
+      expect(t.text.length).toBeLessThanOrEqual(180); // keeps the narrow card short
       if (t.keys) expect(t.keys.every((k) => k.trim().length > 0)).toBe(true);
     }
     expect(TIPS.length).toBeGreaterThanOrEqual(20);
@@ -58,6 +63,47 @@ describe("tip store", () => {
     expect(readTipsEnabled()).toBe(true);
     localStorage.setItem(TIPS_STORAGE_KEY, "junk");
     expect(readTipsEnabled()).toBe(DEFAULT_TIPS_ENABLED);
+  });
+
+  it("defaults to on in the app and off under vitest", () => {
+    expect(defaultTipsEnabled("production")).toBe(true);
+    expect(defaultTipsEnabled("development")).toBe(true);
+    expect(defaultTipsEnabled("test")).toBe(false);
+  });
+
+  it("survives blocked storage: reads the default, and switching still works for the session", () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("blocked"); });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("blocked"); });
+    expect(readTipsEnabled()).toBe(DEFAULT_TIPS_ENABLED);
+    expect(() => act(() => tipsStore.setEnabled(false))).not.toThrow();
+    expect(tipsStore.getEnabled()).toBe(false);
+    expect(() => act(() => tipsStore.setEnabled(true))).not.toThrow();
+    expect(tipsStore.getEnabled()).toBe(true);
+  });
+});
+
+describe("wiring", () => {
+  it("App renders the tip of the day when enabled", () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ items: [], total: 0, limit: 1, offset: 0 }))));
+    renderWithClient(<App />);
+    expect(card()).toBeInTheDocument();
+    expect(TIPS.map((t) => t.id)).toContain(shown());
+  });
+
+  it("App shows no tip when disabled (the vitest default)", () => {
+    setStored(null);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ items: [], total: 0, limit: 1, offset: 0 }))));
+    renderWithClient(<App />);
+    expect(card()).toBeNull();
+  });
+
+  it("Settings has the Show tip of the day checkbox", async () => {
+    stubFetch((r) => (r.path === "/api/settings" ? { scheduled_scan: { enabled: false, interval_minutes: 60, kind: "incremental" } } : []));
+    renderWithClient(<SettingsDialog onClose={() => {}} />);
+    const box = screen.getByRole("checkbox", { name: "Show tip of the day" });
+    expect(box).toBeChecked();
+    fireEvent.click(box);
+    expect(localStorage.getItem(TIPS_STORAGE_KEY)).toBe("off");
   });
 });
 
@@ -105,6 +151,63 @@ describe("tip of the day", () => {
     expect(card()).not.toBeNull();
     fireEvent.keyDown(next, { key: "Escape" });
     expect(card()).toBeNull();
+  });
+
+  it("closing by keyboard returns focus to the element focused before the card", () => {
+    render(<><button>opener</button><TipOfTheDay tips={FEW} rng={() => 0} /></>);
+    const opener = screen.getByRole("button", { name: "opener" });
+    opener.focus();
+    screen.getByRole("button", { name: "Close tip" }).focus(); // e.g. Tab into the card
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(card()).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("the X and Don't show tips again also restore focus when focus was inside", () => {
+    const first = render(<><button>opener</button><TipOfTheDay tips={FEW} rng={() => 0} /></>);
+    const opener = screen.getByRole("button", { name: "opener" });
+    opener.focus();
+    const x = screen.getByRole("button", { name: "Close tip" });
+    x.focus();
+    fireEvent.click(x);
+    expect(document.activeElement).toBe(opener);
+    first.unmount();
+
+    render(<><button>opener</button><TipOfTheDay tips={FEW} rng={() => 0} /></>);
+    const opener2 = screen.getByRole("button", { name: "opener" });
+    opener2.focus();
+    const off = screen.getByRole("button", { name: /Don.t show tips again/ });
+    off.focus();
+    fireEvent.click(off);
+    expect(document.activeElement).toBe(opener2);
+  });
+
+  it("without an earlier focus, focus goes to the header Settings button, not the body", () => {
+    render(<><header><button aria-label="Settings">S</button></header><TipOfTheDay tips={FEW} rng={() => 0} /></>);
+    (document.activeElement as HTMLElement | null)?.blur();
+    const x = screen.getByRole("button", { name: "Close tip" });
+    x.focus();
+    fireEvent.keyDown(x, { key: "Escape" });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Settings" }));
+  });
+
+  it("an opener removed meanwhile falls back to the Settings button", () => {
+    const Opener = ({ show }: { show: boolean }) => (show ? <button>opener</button> : null);
+    const { rerender } = render(<><header><button aria-label="Settings">S</button></header><Opener show /><TipOfTheDay tips={FEW} rng={() => 0} /></>);
+    screen.getByRole("button", { name: "opener" }).focus();
+    const x = screen.getByRole("button", { name: "Close tip" });
+    x.focus();
+    rerender(<><header><button aria-label="Settings">S</button></header><Opener show={false} /><TipOfTheDay tips={FEW} rng={() => 0} /></>);
+    fireEvent.keyDown(screen.getByRole("button", { name: "Close tip" }), { key: "Escape" });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Settings" }));
+  });
+
+  it("closing with the mouse while focus is elsewhere leaves focus alone", () => {
+    render(<><button>elsewhere</button><TipOfTheDay tips={FEW} rng={() => 0} /></>);
+    const elsewhere = screen.getByRole("button", { name: "elsewhere" });
+    elsewhere.focus();
+    fireEvent.click(screen.getByRole("button", { name: "Close tip" }));
+    expect(document.activeElement).toBe(elsewhere);
   });
 
   it("Escape outside the card does nothing to it", () => {
