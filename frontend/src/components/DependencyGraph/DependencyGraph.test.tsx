@@ -103,9 +103,25 @@ describe("reference packages and related entities", () => {
       render(<PackageNode {...(({ data: { node: pkg, emphasis: "none", dir: "RIGHT", reference } }) as unknown as Parameters<typeof PackageNode>[0])} />);
     const a = view(true);
     expect(screen.getByText("ref")).toBeInTheDocument();
+    expect(screen.getByTestId("node-package")).toHaveAttribute("data-reference", "true");
+    expect(screen.getByTestId("node-package").className).toContain("border-[3px]");
     a.unmount();
     view(false);
     expect(screen.queryByText("ref")).toBeNull();
+    expect(screen.getByTestId("node-package")).not.toHaveAttribute("data-reference");
+    expect(screen.getByTestId("node-package").className).not.toContain("border-[3px]");
+  });
+
+  it("a selected reference package keeps a selection ring on top of the thick border", () => {
+    render(<PackageNode {...(({ data: { node: pkg, emphasis: "selected", dir: "RIGHT", reference: true } }) as unknown as Parameters<typeof PackageNode>[0])} />);
+    const cls = screen.getByTestId("node-package").className;
+    expect(cls).toContain("border-[3px]");
+    expect(cls).toContain("ring-2");
+  });
+
+  it("the legend explains the thick border", () => {
+    render(<Legend />);
+    expect(screen.getByText("Thick border: reference package")).toBeInTheDocument();
   });
 
   it("the chevron reads as open when the package takes part in a related-entities expansion", () => {

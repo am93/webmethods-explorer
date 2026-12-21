@@ -29,6 +29,17 @@ const RING: Record<Emphasis, string> = {
   upstream: "border-amber-400/70", downstream: "border-emerald-400/70", dim: "border-line",
 };
 
+/**
+ * Reference packages get a thick accent border. Boxes are border-box, so the measured size (and ELK layout) is
+ * unchanged; padding is reduced by the extra border width so the content does not move. Selection stays a ring
+ * with a gap, upstream/downstream keep their hue, dim keeps its fade.
+ */
+const REF_BOX = "border-[3px] px-2 py-1.5";
+const REF_RING: Record<Emphasis, string> = {
+  none: "border-accent", selected: "border-accent ring-2 ring-accent ring-offset-2 ring-offset-surface",
+  upstream: "border-amber-400", downstream: "border-emerald-400", dim: "border-accent",
+};
+
 /** Dimmed nodes fade by a per-theme opacity (light themes need more than 0.3 to stay legible). */
 const dimmed = (e: Emphasis, dimOpacity: string): { opacity?: number } => (e === "dim" ? { opacity: +dimOpacity } : {});
 
@@ -67,7 +78,7 @@ export const PackageNode = memo(function PackageNode({ data, selected }: NodePro
   const { tokens } = useTheme();
   const open = !!(node.expanded || node.related_open);
   return (
-    <div data-testid="node-package" style={{ ...packageStyle(name, tokens), ...dimmed(emphasis, tokens.dimOpacity) }} className={`h-full w-full rounded-md border bg-panel px-2.5 py-2 text-xs ${RING[emphasis]}`}>
+    <div data-testid="node-package" data-reference={reference ? "true" : undefined} style={{ ...packageStyle(name, tokens), ...dimmed(emphasis, tokens.dimOpacity) }} className={`h-full w-full rounded-md bg-panel text-xs ${reference ? `${REF_BOX} ${REF_RING[emphasis]}` : `border px-2.5 py-2 ${RING[emphasis]}`}`}>
       <Handles dir={dir} />
       <Resizer selected={selected} />
       <div className="flex items-center gap-1.5">
