@@ -853,9 +853,20 @@ class ScanManager:
         if run is not None and run.task is not None:
             await asyncio.gather(run.task, return_exceptions=True)
 
-    async def shutdown(self) -> None:
-        """Interrupt running scans (their task marks them ``interrupted``)."""
-        tasks = [r.task for r in self._by_scan.values() if r.task and not r.task.done()]
+    def cancel_all(self) -> None:
+        for scan_id in list(self._by_scan):
+            self.request_cancel(scan_id)
+
+    async def shutdown(self, grace_s: float = 5.0) -> None:
+        """Interrupt running scans (their task marks them ``interrupted``). Scans already asked to cancel get
+        ``grace_s`` seconds to end as ``cancelled`` first."""
+        runs = [r for r in self._by_scan.values() if r.task and not r.task.done()]
+        cancelling = [r.task for r in runs if r.stop.is_set()]
+        if cancelling:
+            await asyncio.wait(cancelling, timeout=grace_s)
+        for r in runs:
+            r.stop.set()  # worker threads stop at the next asset, so they do not keep the process alive
+        tasks = [r.task for r in runs if not r.task.done()]
         for t in tasks:
             t.cancel()
         if tasks:

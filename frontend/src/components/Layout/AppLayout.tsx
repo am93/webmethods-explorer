@@ -4,6 +4,7 @@ import { Info, Network, RefreshCw, Server, Settings } from "lucide-react";
 import { useVersion } from "../../hooks/useVersion";
 import { dialogStore } from "../Instances/dialogStore";
 import ManagementDialogs from "../Settings/ManagementDialogs";
+import ShutdownControl from "../Shutdown/ShutdownControl";
 
 function Handle() {
   return <Separator className="w-px bg-line transition-colors hover:bg-accent data-[separator=active]:bg-accent" />;
@@ -77,6 +78,7 @@ export default function AppLayout({ browser, graph, details, viewToggle, altView
         <button aria-label="About" onClick={() => setAbout((v) => !v)} className="rounded p-1.5 text-muted hover:bg-line hover:text-ink">
           <Info size={16} />
         </button>
+        <ShutdownControl />
       </header>
       {about && <About onClose={() => setAbout(false)} />}
       <ManagementDialogs />

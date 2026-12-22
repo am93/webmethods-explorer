@@ -11,6 +11,9 @@ scripts/start.sh                            # http://127.0.0.1:8000
 ```
 Data lives in `.wm-explorer/` (override with `WM_EXPLORER_HOME`).
 
+One app runs per data folder: a second start only opens the browser at the running one. The power button in the header
+shuts the app down (only when started with `python -m app.portable.startup` / the executable, from the same computer).
+
 ## Themes
 Settings -> Appearance: System (default, follows the OS light/dark setting live), Dark, Light and the four Catppuccin
 flavours (Latte, Frappe, Macchiato, Mocha). The choice is stored in the browser (`localStorage` key `wm-explorer-theme`)

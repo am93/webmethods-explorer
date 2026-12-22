@@ -415,3 +415,21 @@ def test_package_include_exclude_patterns():
     assert names(_filter_packages(pk, {"packages_exclude": ["Wm*"]})) == ["AcmeOrders", "AcmeCore", "Other"]
     assert names(_filter_packages(pk, {"packages_include": "Acme*"})) == ["AcmeOrders", "AcmeCore"]
     assert names(_filter_packages(pk, {"packages_include": ["Acme*"], "packages_exclude": ["*Core"]})) == ["AcmeOrders"]
+
+
+async def test_shutdown_from_ui_cancels_and_never_removes(sf, fixdir):
+    """cancel_all() then shutdown(): the scan ends through the normal cancel path, nothing is marked removed."""
+    iid = mk_instance(sf, source="fixture", fixture_dir=str(fixdir))
+    mgr = manager(sf)
+    await run_scan(mgr, iid)
+    with sf() as s, s.begin():
+        s.get(IntegrationServerInstance, iid).scan_config = {
+            "source": "fixture", "fixture_dir": str(fixdir), "lat": 0.2}
+    sid = await mgr.start(iid, "full")
+    await asyncio.sleep(0.3)
+    mgr.cancel_all()
+    await mgr.shutdown()
+    row = scan_row(sf, sid)
+    assert (row.status, row.complete, row.assets_removed) == ("cancelled", False, 0)
+    with sf() as s:
+        assert not s.scalar(select(func.count()).select_from(Asset).where(Asset.removed_at.is_not(None)))

@@ -162,6 +162,12 @@ inside the diff) answer `200` with `complete:false` and a warning.
   - Caps: 20,000 changed files per diff, 2,000 entities (sorted by package, qualified name; package counts stay
     complete), 10,000 entity edges -> `truncated:true` + warning.
 
+## Application
+- `GET /api/application` -> `{app:"webmethods-explorer", instance_id: str|null, can_shutdown: bool}`. `can_shutdown` is
+  true only under the portable launcher and for a loopback client. `instance_id` is new on every start.
+- `POST /api/application/shutdown` -> `202 {status:"stopping"}`: running scans are cancelled, then the process exits.
+  `403` for a non-loopback client, `409` when not started by the portable launcher.
+
 ## Request guard (security)
 
 Every request must have a loopback `Host` (`127.0.0.1`, `localhost`, `[::1]`); a foreign/`null` `Origin` gets `403`.

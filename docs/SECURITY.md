@@ -12,6 +12,7 @@ what protects it, and what does not.
 | Secrets in scanned files | Values whose key looks like a secret (`pass`, `pwd`, `secret`, `token`, `credential`, `api key`, `private key`, `auth`) are stored as `[redacted]`; the opaque `IRTNODE_PROPERTY` blob and values over 4096 characters are not stored (the blob is still searched for asset names while scanning). Older databases are scrubbed by migration 0004, and the API redacts on output as well. No passwords are asked for, stored or logged. |
 | Windows credential leak through UNC paths | UNC / `\\?\` / `//host` folder paths are refused. |
 | Other local users | `config`, `data`, `logs`, `backups` directories are created `0700` and backups `0600` on POSIX. On Windows the portable folder inherits its parent's ACLs: keep it in a private location. |
+| Another computer or web page stops the app | `POST /api/application/shutdown` passes the request guard and is also refused unless the connection itself comes from a loopback address (forwarded-for headers are ignored). |
 | Exposure to the network | Refused unless `WM_EXPLORER_ALLOW_REMOTE=true`; extra Host names via `WM_EXPLORER_ALLOWED_HOSTS`. There is no authentication, so do not do this on an untrusted network. |
 | Supply chain | GitHub Actions pinned to commit SHAs, workflow tokens read-only, Dependabot for Actions, pip and npm. The release exe is not code-signed. |
 

@@ -15,6 +15,8 @@ import { pkgName } from "./stores/graphStore";
 import { selectionStore, useSelection } from "./stores/selectionStore";
 import { useThemeSync } from "./theme/themeStore";
 import TipOfTheDay from "./components/Tips/TipOfTheDay";
+import StoppedScreen from "./components/Shutdown/StoppedScreen";
+import { useStopped } from "./components/Shutdown/shutdownStore";
 
 const params = new URLSearchParams(window.location.search);
 const MOCK = params.has("mockGraph") || params.has("mockInventory");
@@ -135,8 +137,8 @@ function GraphPane() {
   );
 }
 
-export default function App() {
-  useThemeSync();
+/** The whole working UI; unmounted once the server has been shut down, so nothing keeps calling it. */
+function Workspace() {
   const appViews = useAppViewProps();
   return (
     <>
@@ -144,4 +146,9 @@ export default function App() {
       <TipOfTheDay />
     </>
   );
+}
+
+export default function App() {
+  useThemeSync();
+  return useStopped() ? <StoppedScreen /> : <Workspace />;
 }

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import re
 from pathlib import Path
 from typing import Any
@@ -70,6 +71,15 @@ def host_name(value: str) -> str:
     if v.startswith("["):
         return v[1 : v.find("]")] if "]" in v else v
     return v.rsplit(":", 1)[0] if v.count(":") == 1 else v
+
+
+def is_loopback_client(address: str) -> bool:
+    """Is the peer of the connection this computer?"""
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    return (getattr(ip, "ipv4_mapped", None) or ip).is_loopback
 
 
 class RequestGuard:
