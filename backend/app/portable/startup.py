@@ -7,6 +7,7 @@ import os
 import socket
 import sys
 import threading
+import time
 import uuid
 import webbrowser
 from logging.handlers import RotatingFileHandler
@@ -16,13 +17,14 @@ import uvicorn
 from app.config import get_settings
 from app.main import create_app
 from app.portable import single_instance
-from app.portable.paths import resolve_paths
+from app.portable.paths import is_frozen, resolve_paths
 from app.security import LOOPBACK_HOSTS, host_name
 from app.services.backup_service import apply_pending_restore
 
 SECOND_LAUNCH_WAIT_S = 30.0  # how long a second launch waits for the first one to answer
 GRACEFUL_TIMEOUT_S = 5  # open connections are cut off after this
 EXIT_BACKSTOP_S = 20.0  # after "Shut down": the process ends by then even if a worker thread is stuck
+ERROR_PAUSE_S = 8  # a double-clicked exe closes its window on exit: time to read why it did not start
 
 _instance_lock: single_instance.InstanceLock | None = None  # held until the process ends
 
@@ -30,7 +32,14 @@ _instance_lock: single_instance.InstanceLock | None = None  # held until the pro
 def _arm_exit_backstop(seconds: float) -> threading.Timer:
     """A thread reading a slow folder cannot be interrupted and Python waits for it at exit; this ends our own
     process anyway. Database writes are transactions, so the next start finds a consistent database."""
-    timer = threading.Timer(seconds, lambda: os._exit(0))
+    def force_exit() -> None:
+        try:
+            logging.getLogger("wm_explorer").warning(
+                "Still running %g s after the shutdown request: exiting anyway", seconds)
+        finally:
+            os._exit(0)
+
+    timer = threading.Timer(seconds, force_exit)
     timer.daemon = True
     timer.start()
     return timer
@@ -85,11 +94,16 @@ def main() -> int:
         return _open_running(running, settings.open_browser)
     if lock is None:
         print(f"Another webMethods Explorer is using {paths.home} but is not answering. "
-              "Wait a moment and try again, or close its window first.", file=sys.stderr)
+              "Wait a moment and try again, or close its window first.", file=sys.stderr, flush=True)
+        if is_frozen():
+            time.sleep(ERROR_PAUSE_S)
         return 1
     _instance_lock = lock
     setup_logging(paths.logs, settings.log_level)
     log = logging.getLogger("wm_explorer")
+    if lock.unsupported:
+        log.warning("%s is on a filesystem without file locking: a second start is not detected. "
+                    "Do not run two copies on this folder.", paths.home)
     try:
         apply_pending_restore(paths)  # swap in a staged DB restore before the DB is opened
         port = find_free_port(settings.host, settings.port)

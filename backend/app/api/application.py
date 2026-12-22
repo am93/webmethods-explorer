@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from app.database.database import database_status
 from app.portable.single_instance import APP_ID
 from app.security import is_loopback_client
+from app.services.scan_service import get_manager
 from app.version import get_version_info
 
 router = APIRouter(prefix="/api", tags=["application"])
@@ -75,8 +76,7 @@ async def shutdown(request: Request, background: BackgroundTasks) -> ShutdownAcc
     if stop is None:
         raise HTTPException(409, "Shut down is only available when the app is started with its own launcher. "
                                  "Stop the server process where you started it.")
-    manager = getattr(request.app.state, "scan_manager", None)
-    if manager is not None:
-        manager.cancel_all()  # the normal cancel: a cancelled scan never removes assets
+    # No new scan from here on (scheduler or request); running ones end the normal way: nothing is removed.
+    get_manager(request.app).cancel_all()
     background.add_task(stop)  # after the response has been sent
     return ShutdownAccepted(status="stopping")

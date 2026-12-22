@@ -433,3 +433,16 @@ async def test_shutdown_from_ui_cancels_and_never_removes(sf, fixdir):
     assert (row.status, row.complete, row.assets_removed) == ("cancelled", False, 0)
     with sf() as s:
         assert not s.scalar(select(func.count()).select_from(Asset).where(Asset.removed_at.is_not(None)))
+
+
+async def test_a_scan_being_created_during_shutdown_is_cancelled(sf, fixdir):
+    mgr = manager(sf)
+    iid = mk_instance(sf, source="fixture", fixture_dir=str(fixdir), lat=0.2)
+    starting = asyncio.ensure_future(mgr.start(iid, "full"))
+    await asyncio.sleep(0)  # the scan row is being written in a worker thread
+    mgr.cancel_all()
+    sid = await starting
+    await mgr.shutdown()
+    assert scan_row(sf, sid).status == "cancelled"
+    with pytest.raises(ScanConflictError):
+        await mgr.start(iid, "full")

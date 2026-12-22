@@ -45,10 +45,13 @@ test("restore requires confirmation and explains restart", async () => {
   renderWithClient(<SettingsDialog onClose={() => {}} />);
   fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
   expect(calls.some((c) => c.path === "/api/backup/restore")).toBe(false);
-  expect(screen.getByRole("alertdialog")).toHaveTextContent(/after the application restarts/);
+  expect(screen.getByRole("alertdialog")).toHaveTextContent(/applied the next time the application starts/);
   fireEvent.click(screen.getByRole("button", { name: "Stage restore" }));
   await waitFor(() => expect(calls.find((c) => c.path === "/api/backup/restore")?.body).toEqual({ file: "b1.db" }));
-  expect(await screen.findByText(/applied the next time the application starts/)).toBeInTheDocument();
+  const done = await screen.findByRole("status");
+  expect(done).toHaveTextContent(/stop the app, then start it again/i);
+  expect(done).not.toHaveTextContent(/restart/i);
+  expect(screen.queryByRole("button", { name: /Shut down/ })).not.toBeInTheDocument();
 });
 
 test("export links are plain download anchors", async () => {

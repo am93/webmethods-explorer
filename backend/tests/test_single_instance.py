@@ -1,6 +1,7 @@
 """Single instance per app home: the OS lock, the info file and what a second launch does."""
 from __future__ import annotations
 
+import errno
 import json
 import os
 import subprocess
@@ -18,6 +19,7 @@ from app.portable import startup
 from app.portable.paths import resolve_paths
 
 BACKEND = Path(__file__).resolve().parents[1]
+LOCK_CALL = (si.msvcrt, "locking") if sys.platform == "win32" else (si.fcntl, "flock")
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -174,6 +176,49 @@ def test_claim_takes_over_when_the_holder_goes_away(home):
     lock.release()
 
 
+def test_write_info_retries_a_busy_target(home, monkeypatch):
+    real, failures = si.os.replace, [PermissionError("busy")] * 2
+
+    def flaky(src, dst):
+        if failures:
+            raise failures.pop()
+        real(src, dst)
+
+    monkeypatch.setattr(si.os, "replace", flaky)
+    si.write_info(home, "127.0.0.1", 81, "abc")
+    assert si.read_info(home, "127.0.0.1") == ("http://127.0.0.1:81/", "abc")
+
+
+def test_write_info_never_fails_the_start(home, monkeypatch, caplog):
+    def busy(src, dst):
+        raise PermissionError("busy")
+
+    monkeypatch.setattr(si.os, "replace", busy)
+    si.write_info(home, "127.0.0.1", 81, "abc")
+    assert "instance.json" in caplog.text
+    assert not list(home.home.glob("instance.*"))
+
+
+@pytest.mark.parametrize("code", [errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOTSUP])
+def test_a_filesystem_without_locks_runs_without_single_instance(home, monkeypatch, code):
+    def unsupported(*args):
+        raise OSError(code, "no locks here")
+
+    monkeypatch.setattr(*LOCK_CALL, unsupported)
+    lock, url = si.claim(home, "127.0.0.1", wait_s=0)
+    assert lock is not None and url is None and lock.unsupported
+    lock.release()
+
+
+def test_other_lock_errors_are_not_swallowed(home, monkeypatch):
+    def broken(*args):
+        raise OSError(errno.EIO, "disk")
+
+    monkeypatch.setattr(*LOCK_CALL, broken)
+    with pytest.raises(OSError):
+        si.claim(home, "127.0.0.1", wait_s=0)
+
+
 # --- startup.main() as the second launch ----------------------------------------------------------------
 
 
@@ -208,6 +253,25 @@ def test_second_launch_respects_open_browser(home, held, fake_app, second_launch
     si.write_info(home, "127.0.0.1", fake_app("abc"), "abc")
     assert startup.main() == 0
     assert second_launch == []
+
+
+@pytest.mark.parametrize("frozen,pauses", [(False, []), (True, [8])])
+def test_the_error_stays_readable_in_a_frozen_build(home, held, second_launch, monkeypatch, frozen, pauses):
+    slept: list[float] = []
+    monkeypatch.setattr(startup, "SECOND_LAUNCH_WAIT_S", 0)
+    monkeypatch.setattr(startup, "is_frozen", lambda: frozen)
+    monkeypatch.setattr(startup.time, "sleep", slept.append)
+    assert startup.main() == 1
+    assert slept == pauses
+
+
+def test_no_pause_when_the_app_is_already_running(home, held, fake_app, second_launch, monkeypatch):
+    slept: list[float] = []
+    monkeypatch.setattr(startup, "is_frozen", lambda: True)
+    monkeypatch.setattr(startup.time, "sleep", slept.append)
+    si.write_info(home, "127.0.0.1", fake_app("abc"), "abc")
+    assert startup.main() == 0
+    assert slept == []
 
 
 def test_second_launch_gives_up_on_a_silent_instance(home, held, second_launch, monkeypatch, capsys):

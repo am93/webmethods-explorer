@@ -76,10 +76,21 @@ def test_not_available_without_the_portable_launcher(app):
     assert "launcher" in res.json()["detail"]
 
 
-def test_exit_backstop_ends_a_process_that_does_not(monkeypatch):
+def test_exit_backstop_ends_a_process_that_does_not(monkeypatch, caplog):
     done = threading.Event()
     codes: list[int] = []
     monkeypatch.setattr(startup.os, "_exit", lambda code: (codes.append(code), done.set()))
     timer = startup._arm_exit_backstop(0.05)
     assert timer.daemon
     assert done.wait(5) and codes == [0]
+    assert "exiting anyway" in caplog.text
+
+
+def test_no_scan_can_start_once_shutdown_is_accepted(app, stops, tmp_path):
+    with local(app) as c:
+        iid = c.post("/api/instances", json={"name": "A", "scan_config": {
+            "source": "folder", "folder_path": str(tmp_path)}}).json()["id"]
+        assert c.post(URL).status_code == 202
+        res = c.post("/api/scans", json={"instance_id": iid, "kind": "full"})
+        assert res.status_code == 409, res.text
+        assert c.get("/api/scans").json()["total"] == 0

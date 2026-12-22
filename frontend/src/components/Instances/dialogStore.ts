@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-export type DialogKind = "instances" | "scans" | "settings";
+export type DialogKind = "instances" | "scans" | "settings" | "shutdown";
 export interface DialogState {
   kind: DialogKind | null;
   /** Instances dialog: open straight into the "add" form. */

@@ -6,8 +6,10 @@ listens on is written to ``<home>/instance.json`` so that a later launch can ope
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
+import logging
 import os
 import sys
 import time
@@ -25,15 +27,21 @@ LOCK_NAME = "instance.lock"
 INFO_NAME = "instance.json"
 APP_ID = "webmethods-explorer"
 _HELD_ELSEWHERE = {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK}
+_NO_LOCKING = {errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOTSUP}  # e.g. some network filesystems
+WRITE_ATTEMPTS = 5
+
+log = logging.getLogger("wm_explorer")
 
 
 class InstanceLock:
     def __init__(self, paths: AppPaths) -> None:
         self.path = paths.home / LOCK_NAME
         self._fd: int | None = None
+        self.unsupported = False  # the filesystem cannot lock: single-instance is off
 
     def acquire(self) -> bool:
-        """Take the lock without waiting; False if another process (or handle) holds it."""
+        """Take the lock without waiting; False if another process (or handle) holds it. True with
+        ``unsupported`` set where the filesystem has no locks: better to run unguarded than not at all."""
         fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             if sys.platform == "win32":
@@ -41,17 +49,19 @@ class InstanceLock:
             else:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
-            os.close(fd)
-            if exc.errno in _HELD_ELSEWHERE:
-                return False
-            raise
+            if exc.errno not in _NO_LOCKING:
+                os.close(fd)
+                if exc.errno in _HELD_ELSEWHERE:
+                    return False
+                raise
+            self.unsupported = True
         self._fd = fd
         return True
 
     def release(self) -> None:
         """Closing the handle drops the lock. The app itself never calls this: process exit does it."""
         if self._fd is not None:
-            if sys.platform == "win32":
+            if sys.platform == "win32" and not self.unsupported:
                 msvcrt.locking(self._fd, msvcrt.LK_UNLCK, 1)
             os.close(self._fd)
             self._fd = None
@@ -64,10 +74,23 @@ def server_url(host: str, port: int) -> str:
 
 
 def write_info(paths: AppPaths, host: str, port: int, instance_id: str) -> None:
+    """Never fails the start: without the file only a second launch is worse off."""
     target = paths.home / INFO_NAME
     tmp = target.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"host": host, "port": port, "instance_id": instance_id}), encoding="utf-8")
-    os.replace(tmp, target)
+    try:
+        tmp.write_text(json.dumps({"host": host, "port": port, "instance_id": instance_id}), encoding="utf-8")
+        for attempt in range(1, WRITE_ATTEMPTS + 1):
+            try:
+                os.replace(tmp, target)
+                return
+            except PermissionError:  # Windows: another process has the target open right now
+                if attempt == WRITE_ATTEMPTS:
+                    raise
+                time.sleep(0.1)
+    except OSError as exc:
+        log.warning("Could not write %s (%s): a second start will not find this window", target, exc)
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
 
 
 def clear_info(paths: AppPaths) -> None:

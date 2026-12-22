@@ -1,11 +1,13 @@
 import { useState } from "react";
-import { DatabaseBackup, Download, Loader2, RotateCcw } from "lucide-react";
+import { DatabaseBackup, Download, Loader2, Power, RotateCcw } from "lucide-react";
 import { EXPORT_KINDS, exportUrl } from "../../api/settingsApi";
 import type { AppSettings } from "../../api/managementTypes";
 import { useInstances } from "../../hooks/useInventory";
 import { useBackupNow, useBackups, useRestoreBackup, useSaveSettings, useSettings } from "../../hooks/useSettings";
 import { useSelection } from "../../stores/selectionStore";
 import ThemePicker from "./ThemePicker";
+import { dialogStore } from "../Instances/dialogStore";
+import { useCanShutdown } from "../Shutdown/useCanShutdown";
 import TipsSetting from "../Tips/TipsSetting";
 import { Modal, btn, btnPrimary, fmtTime, input } from "../Instances/Modal";
 
@@ -57,6 +59,7 @@ function Backups() {
   const now = useBackupNow();
   const restore = useRestoreBackup();
   const [confirm, setConfirm] = useState<string | null>(null);
+  const canShutdown = useCanShutdown();
   return (
     <div>
       <div className="mb-2 flex items-center gap-2">
@@ -79,10 +82,16 @@ function Backups() {
             {confirm === b.file && (
               <div role="alertdialog" aria-label={`Confirm restore ${b.file}`} className="mt-2 rounded border border-amber-500/40 bg-amber-500/10 p-2">
                 {restore.isSuccess ? (
-                  <p role="status" className="text-emerald-400">Restore staged. It is applied the next time the application starts; restart it to finish.</p>
+                  <>
+                    <p role="status" className="text-emerald-400">
+                      Restore staged. It is applied the next time the application starts:{" "}
+                      {canShutdown ? "use Shut down (the power button in the top bar)" : "stop the app"}, then start {canShutdown ? "the app" : "it"} again.
+                    </p>
+                    {canShutdown && <button className={`${btn} mt-2`} onClick={() => dialogStore.open("shutdown")}><Power size={12} /> Shut down…</button>}
+                  </>
                 ) : (
                   <>
-                    <p className="mb-2 text-amber-300">Restore {b.file}? The restore is staged now and applied after the application restarts. Current data is replaced at that point.</p>
+                    <p className="mb-2 text-amber-300">Restore {b.file}? The restore is staged now and applied the next time the application starts. Current data is replaced at that point.</p>
                     {restore.error && <p role="alert" className="mb-2 text-red-400">{(restore.error as Error).message}</p>}
                     <div className="flex gap-2">
                       <button className={btn} onClick={() => setConfirm(null)}>Cancel</button>

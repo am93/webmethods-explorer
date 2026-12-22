@@ -20,6 +20,9 @@ Ctrl+C, or by closing the console window.
 Starting it again while it is running only opens a browser tab for the running
 app. This is per folder: a copy in another folder runs on its own.
 
+A restored backup is applied at the next start: shut the app down first, then
+start it again.
+
 The server only listens on 127.0.0.1. Windows Firewall may ask about network
 access the first time; "Cancel"/"Deny" is fine, it is not needed.
 

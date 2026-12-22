@@ -94,7 +94,8 @@ User data is never stored in the temp extraction dir, so deleting the app folder
   as false positives.
 * The app is a console application on purpose (shows the URL, Ctrl+C to quit, errors visible). Closing the console closes the app, and the "Shut down"
   button in the UI ends the process (and so the window). One instance per app folder: `instance.lock` (OS lock, never
-  stale) and `instance.json` (actual port) sit next to the executable.
+  stale) and `instance.json` (actual port) sit next to the executable. On a filesystem without file locking the app
+  logs a warning and runs without the one-instance check.
 * Only the first free port from 8000 is used; it binds `127.0.0.1` only.
 * The app has no auto-update.
 * Not verified from the author's machine: Windows and Linux builds (see the workflow run for the actual result).

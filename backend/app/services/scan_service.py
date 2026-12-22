@@ -792,6 +792,7 @@ class ScanManager:
         self.backoff_s = backoff_s
         self._runs: dict[str, _Run | None] = {}  # instance_id -> run (None while reserving)
         self._by_scan: dict[str, _Run] = {}
+        self.closing = False
 
     # -- public
     async def start(self, instance_id: str, kind: str, package: str | None = None) -> str:
@@ -801,7 +802,7 @@ class ScanManager:
             raise ValueError("kind=package requires a package name")
         if kind not in ("package", *CODE_KINDS):
             package = None
-        if instance_id in self._runs:
+        if self.closing or instance_id in self._runs:
             raise ScanConflictError(instance_id)
         self._runs[instance_id] = None  # reserve the slot before awaiting
         try:
@@ -816,6 +817,8 @@ class ScanManager:
         self._runs[instance_id] = run
         self._by_scan[scan_id] = run
         run.task = asyncio.create_task(self._run(run), name=f"scan-{scan_id}")
+        if self.closing:  # shutdown was accepted while the scan row was being written
+            self.request_cancel(scan_id)
         return scan_id
 
     def request_cancel(self, scan_id: str) -> None:
@@ -854,6 +857,8 @@ class ScanManager:
             await asyncio.gather(run.task, return_exceptions=True)
 
     def cancel_all(self) -> None:
+        """Cancel every scan and accept no new one (the app is shutting down)."""
+        self.closing = True
         for scan_id in list(self._by_scan):
             self.request_cancel(scan_id)
 

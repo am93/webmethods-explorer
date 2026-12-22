@@ -69,3 +69,22 @@ test("a failure is shown and the app stays usable", async () => {
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(posts(calls)).toBe(1);
 });
+
+test("after staging a restore, Shut down is offered and opens the same confirmation", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url === "/api/application") return new Response(JSON.stringify({ can_shutdown: true }));
+    if (url === "/api/instances") return new Response("[]");
+    if (url === "/api/backups") return new Response(JSON.stringify([{ file: "b1.db", size: 1, created_at: "2026-01-01T00:00:00Z" }]));
+    if (url === "/api/settings") return new Response(JSON.stringify({ scheduled_scan: { enabled: false, interval_minutes: 60, kind: "full" }, data_dir: "/d" }));
+    return new Response(JSON.stringify({ items: [], total: 0, limit: 1, offset: 0 }));
+  }));
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><App /></QueryClientProvider>);
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Stage restore" }));
+  const done = await screen.findByText(/Restore staged/);
+  expect(done).toHaveTextContent(/use Shut down .*then start the app again/);
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Shut down…" }));
+  expect(screen.getByRole("dialog", { name: "Shut down the app" })).toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
+});
