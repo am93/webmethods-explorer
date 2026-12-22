@@ -48,6 +48,11 @@ function Inner({ selection, onSelectNode, instanceId, mock, extraReferences }: D
     return "dim";
   }, [selectedIds, hl]);
 
+  /** Reference packages (package seeds and ticket packages) and reference entities (the asset ids the user added). */
+  const isReference = useCallback((n: GraphNode) =>
+    n.kind === "package" ? g.references.includes(pkgName(n)) : n.kind === "asset" && !!n.asset_id && g.referenceAssets.has(n.asset_id),
+  [g.references, g.referenceAssets]);
+
   const sizeOf = useCallback((n: GraphNode, prev?: FlowNode) => {
     const s = g.sizesRef.current[n.id] ?? (prev?.width && prev?.height ? { width: prev.width, height: prev.height } : defaultSize(n));
     return { width: s.width, height: s.height };
@@ -65,10 +70,10 @@ function Inner({ selection, onSelectNode, instanceId, mock, extraReferences }: D
         position: manual.current[n.id] ?? g.positions[n.id] ?? old.get(n.id)?.position ?? { x: 0, y: 0 },
         ...sizeOf(n, old.get(n.id)),
         selected: selectedIds.includes(n.id),
-        data: { node: n, emphasis: emphasisOf(n.id), dir, reference: n.kind === "package" && g.references.includes(pkgName(n)) },
+        data: { node: n, emphasis: emphasisOf(n.id), dir, reference: isReference(n) },
       }));
     });
-  }, [g.nodes, g.positions, g.layoutDir, g.references, selectedIds, emphasisOf, setFlowNodes, sizeOf]);
+  }, [g.nodes, g.positions, g.layoutDir, isReference, selectedIds, emphasisOf, setFlowNodes, sizeOf]);
 
   // Fresh layout (reset / direction change) discards manual positions.
   useEffect(() => { manual.current = {}; }, [g.layoutDir, g.state.filters, g.state.direction]);
@@ -156,7 +161,7 @@ function Inner({ selection, onSelectNode, instanceId, mock, extraReferences }: D
           onFitText={() => {
             for (const n of g.nodes) {
               const prev = g.sizesRef.current[n.id] ?? defaultSize(n);
-              g.sizesRef.current[n.id] = { width: fitWidth(n, { reference: n.kind === "package" && g.references.includes(pkgName(n)) }), height: prev.height };
+              g.sizesRef.current[n.id] = { width: fitWidth(n, { reference: isReference(n) }), height: prev.height };
             }
             manual.current = {};
             setFlowNodes((prev) => prev.map((fn) => ({ ...fn, ...sizeOf(fn.data.node, fn) })));
@@ -192,7 +197,10 @@ function Inner({ selection, onSelectNode, instanceId, mock, extraReferences }: D
             <button className="rounded border border-line bg-panel px-2 py-0.5 text-[11px] text-muted hover:text-ink" onClick={() => setLegend((v) => !v)}>
               {legend ? "Hide legend" : "Legend"}
             </button>
-            {legend && <Legend packages={g.nodes.filter((n) => n.kind !== "unresolved").map((n) => (n.kind === "package" ? pkgName(n) : n.package))} />}
+            {legend && <Legend
+              packages={g.nodes.filter((n) => n.kind !== "unresolved").map((n) => (n.kind === "package" ? pkgName(n) : n.package))}
+              referenceEntities={g.nodes.some((n) => n.kind === "asset" && isReference(n))}
+            />}
           </div>
           <div className="pointer-events-none absolute bottom-2 left-12 z-10 flex gap-2 text-[11px]">
             {g.loading && <span className="rounded bg-panel px-2 py-0.5 text-muted">Loading...</span>}

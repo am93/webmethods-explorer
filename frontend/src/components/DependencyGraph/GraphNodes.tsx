@@ -30,11 +30,17 @@ const RING: Record<Emphasis, string> = {
 };
 
 /**
- * Reference packages get a thick accent border. Boxes are border-box, so the measured size (and ELK layout) is
+ * Reference packages (and reference entities, the assets the user added) get a thick accent border. Boxes are border-box, so the measured size (and ELK layout) is
  * unchanged; padding is reduced by the extra border width (left padding accounts for the 4px stripe set inline by packageStyle) so the content does not move. Selection stays a ring
  * with a gap, upstream/downstream keep their hue, dim keeps its fade.
  */
 const REF_BOX = "border-[3px] py-1.5 pl-2.5 pr-2";
+/** The same for reference entities (asset boxes use py-1.5 instead of py-2, so 2px less on top and bottom). */
+const ASSET_REF_BOX = "border-[3px] py-1 pl-2.5 pr-2";
+
+function RefBadge({ title }: { title: string }) {
+  return <span title={title} className="shrink-0 rounded bg-accent/10 px-1 text-[9px] font-semibold uppercase tracking-wide text-accent">ref</span>;
+}
 const REF_RING: Record<Emphasis, string> = {
   none: "border-accent", selected: "border-accent ring-2 ring-accent ring-offset-2 ring-offset-surface",
   upstream: "border-amber-400", downstream: "border-emerald-400", dim: "border-accent",
@@ -84,7 +90,7 @@ export const PackageNode = memo(function PackageNode({ data, selected }: NodePro
       <div className="flex items-center gap-1.5">
         <Package size={14} className="shrink-0 text-accent" />
         <span className="truncate font-medium" title={name}>{node.label}</span>
-        {reference && <span title="Reference package: the one you added to the graph" className="shrink-0 rounded bg-accent/10 px-1 text-[9px] font-semibold uppercase tracking-wide text-accent">ref</span>}
+        {reference && <RefBadge title="Reference package: the one you added to the graph" />}
         {node.expandable && (
           <button
             aria-label={open ? `Collapse ${name}` : `Expand ${name}`}
@@ -109,20 +115,21 @@ export function relatedTitle(node: GraphNode): string | undefined {
 }
 
 export const AssetNode = memo(function AssetNode({ data, selected }: NodeProps<FlowNode>) {
-  const { node, emphasis, dir } = data;
+  const { node, emphasis, dir, reference } = data;
   const Icon = assetIcon(node.asset_type);
   const { tokens } = useTheme();
   const err = node.extraction_status === "error" || node.extraction_status === "partial";
   return (
-    <div data-testid="node-asset" data-asset-type={node.asset_type ?? "other"}
+    <div data-testid="node-asset" data-asset-type={node.asset_type ?? "other"} data-reference={reference ? "true" : undefined}
       title={relatedTitle(node)}
       style={{ ...packageStyle(node.package, tokens), ...dimmed(emphasis, tokens.dimOpacity) }}
-      className={`h-full w-full rounded-md border bg-surface px-2.5 py-1.5 text-xs ${RING[emphasis]}`}>
+      className={`h-full w-full rounded-md bg-surface text-xs ${reference ? `${ASSET_REF_BOX} ${REF_RING[emphasis]}` : `border px-2.5 py-1.5 ${RING[emphasis]}`}`}>
       <Handles dir={dir} />
       <Resizer selected={selected} />
       <div className="flex items-center gap-1.5">
         <Icon size={13} className="shrink-0 text-muted" aria-hidden />
         <span className="truncate" title={`${node.package}.${node.label}`}>{node.label}</span>
+        {reference && <RefBadge title="Reference entity: added to the graph by you" />}
         {err && (
           <span title={`Extraction ${node.extraction_status}`} className="ml-auto">
             <AlertTriangle size={12} className={node.extraction_status === "error" ? "text-red-400" : "text-amber-400"} />

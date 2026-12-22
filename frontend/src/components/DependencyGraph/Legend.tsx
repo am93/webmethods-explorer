@@ -5,7 +5,8 @@ const ORDER: EvidenceKind[] = ["server_reported", "static", "inferred", "unresol
 
 const MAX_PACKAGES = 14;
 
-export default function Legend({ packages = [] }: { packages?: string[] }) {
+/** `referenceEntities`: the graph shows entities the user added (asset view), so the thick border is explained for them too. */
+export default function Legend({ packages = [], referenceEntities = false }: { packages?: string[]; referenceEntities?: boolean }) {
   const { tokens } = useTheme();
   const names = [...new Set(packages)].sort((a, b) => a.localeCompare(b));
   return (
@@ -46,6 +47,12 @@ export default function Legend({ packages = [] }: { packages?: string[] }) {
         <span aria-hidden className="h-3.5 w-5 shrink-0 rounded-sm border-[3px] border-accent" />
         <span>Thick border: reference package</span>
       </div>
+      {referenceEntities && (
+        <div className="mt-1 flex items-center gap-2 text-muted" data-reference-entity-legend>
+          <span aria-hidden className="h-3.5 w-5 shrink-0 rounded-sm border-[3px] border-accent" />
+          <span>Thick border: reference entity (added by you)</span>
+        </div>
+      )}
       <div className="mt-2 border-t border-line pt-1 text-muted">Direction: consumer to dependency</div>
     </div>
   );

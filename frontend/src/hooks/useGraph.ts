@@ -16,6 +16,14 @@ export interface UseGraphOptions {
   extraReferences?: string[];
 }
 
+/**
+ * Entity-level seeds of a selection (anything that is not a `pkg:` / `ticket:` seed, `asset:` prefix dropped, as in
+ * `buildRequest`). Empty for a package-level selection, so the package view never marks entities.
+ */
+export function referenceAssetIds(selection: string[]): Set<string> {
+  return new Set(selection.filter((s) => !s.startsWith("pkg:") && !s.startsWith("ticket:")).map((s) => s.replace(/^asset:/, "")));
+}
+
 export function useGraph({ instanceId, selection, mock, extraReferences }: UseGraphOptions) {
   const useMock = mock ?? isMockMode();
   const [state, dispatch] = useReducer(graphReducer, initialGraphState);
@@ -79,6 +87,9 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
     const own = (selKey ? selKey.split("|") : []).filter((s) => s.startsWith("pkg:")).map((s) => s.slice(4));
     return [...new Set([...own, ...(extraKey ? extraKey.split("|") : [])])];
   }, [selKey, extraKey]);
+
+  /** Asset ids the user put on the graph (entity-level seeds, as `buildRequest` reads them): the reference entities. */
+  const referenceAssets = useMemo(() => referenceAssetIds(selKey ? selKey.split("|") : []), [selKey]);
 
   /**
    * Seeds to look up a package's neighbours with. A package that is on the graph only through `ticket:` seeds is
@@ -148,7 +159,7 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
 
   return {
     sizesRef,
-    references, expandRelated, collapseRelated, toggleRelated,
+    references, referenceAssets, expandRelated, collapseRelated, toggleRelated,
     state, nodes, edges, positions, loading, error, ready, layoutDir,
     truncated: state.truncated,
     setLayoutDir,

@@ -22,7 +22,7 @@ export function textWidth(text: string, px: number, weight = 400): number {
 
 /**
  * Width at which the whole title is visible: padding + border stripe + icon + gaps + the title, plus whatever
- * shares the title row (the REF badge, the expand chevron, the extraction warning).
+ * shares the title row (the REF badge of a reference package or entity, the expand chevron, the extraction warning).
  */
 export function fitWidth(node: GraphNode, opts: { reference?: boolean } = {}): number {
   const pad = 20 + 4 + 8; // px-2.5 both sides + 4px stripe + safety
@@ -32,7 +32,8 @@ export function fitWidth(node: GraphNode, opts: { reference?: boolean } = {}): n
     if (opts.reference) w += 6 + 34;
     if (node.expandable) w += 6 + 22;
   } else {
-    const title = pad + 13 + 6 + textWidth(node.label, 12) + (node.kind === "asset" && node.extraction_status !== "ok" ? 22 : 0);
+    const title = pad + 13 + 6 + textWidth(node.label, 12) + (node.kind === "asset" && node.extraction_status !== "ok" ? 22 : 0)
+      + (node.kind === "asset" && opts.reference ? 6 + 34 : 0);
     const sub = node.kind === "asset" ? pad + 19 + textWidth(`${node.asset_type ?? "other"} · ${node.package}`, 10) + 40 : 0;
     w = Math.max(title, sub);
   }

@@ -90,7 +90,8 @@ free-form tickets:
   package-level seed (`ticket:<T>`). Only the assets carrying that ticket count as references of those packages, so
   the graph shows how the change's entities depend on each other and on others, not the whole packages.
   *Add all entities with this ticket to graph* puts the entities themselves (up to 300) on the graph and switches
-  it to the *By asset* view.
+  it to the *By asset* view. There, like reference packages, the entities you added (by ticket or with *Add to
+  graph*) get a thick accent border and a *ref* badge; the entities shown as their dependencies or dependents do not.
 * **Existing data**: assets stored before this feature are filled by migration 0005 from the comment already stored as
   their description (`asset.description`), and the free-form tickets by migration 0007 (additive: it only adds missing
   tickets and fills an empty *Last change*), so no rescan is needed. A rescan replaces an asset's tickets and date with

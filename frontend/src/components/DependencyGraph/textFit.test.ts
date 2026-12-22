@@ -15,3 +15,12 @@ test("room is reserved for the reference badge and the expand chevron", () => {
   const plain = fitWidth(pkg("AcmAdapterOrbitPackage"));
   expect(fitWidth(pkg("AcmAdapterOrbitPackage", { expandable: true }), { reference: true })).toBeGreaterThan(plain);
 });
+
+test("a reference entity gets room for its badge; other entities and packages are unchanged by the option", () => {
+  const a: GraphNode = { id: "asset:x", kind: "asset", label: "processCustomerOrderRequest", package: "P", asset_type: "flow",
+    asset_id: "x", expandable: true, expanded: false, extraction_status: "ok" };
+  // short subtitle so the title row decides the width
+  expect(fitWidth(a, { reference: true })).toBeGreaterThan(fitWidth(a));
+  expect(fitWidth(a, { reference: false })).toBe(fitWidth(a));
+  expect(fitWidth(pkg("AcmAdapterOrbitPackage"), { reference: false })).toBe(fitWidth(pkg("AcmAdapterOrbitPackage")));
+});
