@@ -75,7 +75,7 @@ Credentials are never returned.
 - `GET /export/{packages|assets|dependencies|unresolved|scans}.{csv|json}?instance_id=` (streaming, attachment headers; CSV must neutralise formula injection: prefix cells starting with `= + - @` with `'`)
 - `POST /export/graph?format=json|graphml` body = GraphRequest -> file
 - `GET/PUT /settings` -> `{scheduled_scan:{enabled,interval_minutes,kind}, data_dir, ...}` (only whitelisted keys)
-- `POST /backup` -> `{file,size,created_at}` · `GET /backups` -> list · `POST /backup/restore {file}` stages restore applied at next startup (filename only, path-traversal safe)
+- `POST /backup` -> `{file,size,created_at}` · `GET /backups` -> list · `POST /backup/restore {file}` stages restore applied at next startup (filename only, path-traversal safe; 400 for an unknown schema revision) · `GET /backup/restore` -> `{staged}` · `DELETE /backup/restore` -> `{staged:false}` cancels a staged restore
 
 ## Release check – ticket pool (`/api/instances/{iid}/ticket-pool`)
 One pool of reference tickets (the tickets currently in a release) per instance, stored server-side, at most 200.

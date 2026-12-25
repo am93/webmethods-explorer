@@ -85,6 +85,10 @@ and leaves user data untouched because the zip ships those directories empty (on
 4. Delete stale files in `_internal/` if you want a clean runtime (old files left behind by an over-extract are normally harmless).
 
 Downgrading across a migration is not supported (Alembic scripts only go forward in this app); restore the backup.
+A backup made by a newer version cannot be restored. A staged restore is shown in Settings -> Backups and can be
+cancelled there until the app is next started. A restore keeps the replaced database as `backups/pre-restore-<time>.db`;
+if that database is too damaged to copy, it is instead renamed, with its `-wal` and `-shm` files, to
+`data/damaged-<time>.db*`. The app never deletes these.
 User data is never stored in the temp extraction dir, so deleting the app folder is the only thing that removes it.
 
 ## Compatibility and known limits (honest notes)

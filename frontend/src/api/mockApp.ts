@@ -14,6 +14,7 @@ export function installMockApp(): void {
   const scans: (ScanOut & { _t0: number })[] = [];
   let settings: AppSettings = { scheduled_scan: { enabled: false, interval_minutes: 60, kind: "incremental" }, data_dir: "~/.wm-explorer" };
   const backups: BackupInfo[] = [];
+  let restoreStaged = false;
   const SCAN_MS = 9000;
 
   const view = (s: ScanOut & { _t0: number }): ScanOut => {
@@ -106,7 +107,10 @@ export function installMockApp(): void {
       return json(b);
     }
     if (path === "/api/backups") return json(backups);
-    if (path === "/api/backup/restore") return json({ staged: true });
+    if (path === "/api/backup/restore") {
+      if (method !== "GET") restoreStaged = method === "POST";
+      return json({ staged: restoreStaged });
+    }
     return real(input, init);
   };
 }

@@ -76,11 +76,11 @@ def create_pre_migration_backup(paths: AppPaths, revision: str) -> None:
             log.warning("Could not remove old copy %s: %s", p.name, exc)
 
 
-def _sqlite_copy(src_path: Path, dest: Path) -> None:
+def _sqlite_copy(src_path: Path, dest: Path, *, read_only: bool = False) -> None:
     """Online backup (consistent even with WAL and concurrent writers) via a temp file."""
     tmp = dest.with_name(dest.name + ".tmp")
     tmp.unlink(missing_ok=True)
-    src = sqlite3.connect(str(src_path))
+    src = _ro_connect(src_path) if read_only else sqlite3.connect(str(src_path))
     try:
         dst = sqlite3.connect(str(tmp))
         try:
@@ -108,6 +108,8 @@ def list_backups(paths: AppPaths) -> list[BackupInfo]:
 
 
 def _validate_db(path: Path) -> None:
+    from app.database.database import known_revisions  # database.py imports this module
+
     try:
         conn = _ro_connect(path)
     except sqlite3.Error:
@@ -121,6 +123,9 @@ def _validate_db(path: Path) -> None:
         ).fetchone()
         if not has:
             raise BackupError("Not a webMethods Explorer database (no alembic_version table)")
+        revisions = [r[0] for r in conn.execute("SELECT version_num FROM alembic_version")]
+        if len(revisions) != 1 or revisions[0] not in known_revisions():
+            raise BackupError("Unknown schema revision: the backup was made by a newer version of the app")
     except sqlite3.Error:
         raise BackupError("File is not a valid SQLite database") from None
     finally:
@@ -155,6 +160,28 @@ def pending_restore_exists(paths: AppPaths) -> bool:
     return (paths.data / PENDING_NAME).is_file()
 
 
+def cancel_pending_restore(paths: AppPaths) -> None:
+    (paths.data / PENDING_NAME).unlink(missing_ok=True)
+
+
+def _move_aside(db: Path) -> None:
+    """Rename a damaged database and its companions, so that nothing of it is lost."""
+    aside = db.with_name(f"damaged-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S-%f')}.db")
+    moved: list[tuple[Path, Path]] = []
+    try:
+        # The database goes last: while it is in place, a retry never treats the -wal as a leftover to delete.
+        for suffix in ("-wal", "-shm", ""):
+            src, dst = Path(f"{db}{suffix}"), Path(f"{aside}{suffix}")
+            if src.exists():
+                os.replace(src, dst)
+                moved.append((src, dst))
+    except OSError:
+        for src, dst in reversed(moved):
+            os.replace(dst, src)
+        raise
+    log.warning("The current database is damaged; moved aside as %s", aside.name)
+
+
 def apply_pending_restore(paths: AppPaths) -> bool:
     """Call before the DB engine is created. Returns True if a restore was applied."""
     pending = paths.data / PENDING_NAME
@@ -176,7 +203,15 @@ def apply_pending_restore(paths: AppPaths) -> bool:
             while keep.exists():
                 n += 1
                 keep = paths.backups / f"pre-restore-{stamp}-{n}.db"
-            _sqlite_copy(db, keep)  # includes anything still in the WAL
+            try:
+                # Includes anything still in the WAL. Read-only: closing a writable connection to a damaged
+                # database can delete the -wal.
+                _sqlite_copy(db, keep, read_only=True)
+            except sqlite3.DatabaseError as exc:
+                # Only damage (SQLITE_CORRUPT, SQLITE_NOTADB). A full disk or a lock keeps the database.
+                if getattr(exc, "sqlite_errorcode", 0) & 0xFF not in (11, 26):
+                    raise
+                _move_aside(db)
         for suffix in ("", "-wal", "-shm"):
             Path(str(db) + suffix).unlink(missing_ok=True)
         os.replace(pending, db)

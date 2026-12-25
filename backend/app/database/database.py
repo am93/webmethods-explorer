@@ -71,16 +71,24 @@ def _ensure_search_triggers(conn) -> None:  # noqa: ANN001
             conn.execute(text(sql))
 
 
-def run_migrations(engine: Engine, paths: AppPaths | None = None) -> None:
-    """Upgrade to head. With ``paths``, an existing database that needs an upgrade is copied first."""
+def _scripts() -> tuple[Config, ScriptDirectory]:
     cfg = Config()
     cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
+    return cfg, ScriptDirectory.from_config(cfg)
+
+
+def known_revisions() -> set[str]:
+    return {r.revision for r in _scripts()[1].walk_revisions()}
+
+
+def run_migrations(engine: Engine, paths: AppPaths | None = None) -> None:
+    """Upgrade to head. With ``paths``, an existing database that needs an upgrade is copied first."""
+    cfg, script = _scripts()
     if paths is not None:
-        script = ScriptDirectory.from_config(cfg)
         with engine.connect() as conn:
             current = MigrationContext.configure(conn).get_current_revision()
         # Not for a new database, nor an unknown (newer) revision: upgrade() fails on that without changes.
-        if current != script.get_current_head() and current in {r.revision for r in script.walk_revisions()}:
+        if current != script.get_current_head() and current in known_revisions():
             create_pre_migration_backup(paths, current)
     with engine.begin() as conn:
         cfg.attributes["connection"] = conn
