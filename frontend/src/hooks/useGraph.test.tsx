@@ -137,3 +137,58 @@ test("a finished scan refetches the graph, keeps neighbour expansions and keeps 
   act(() => result.current.collapsePackage("Acme"));
   expect(result.current.keepViewRef.current).toBe(false);
 });
+
+describe("neighbour expansions around a scan refresh", () => {
+  const pkg = (id: string): GraphNode => ({ id: `pkg:${id}`, kind: "package", label: id, package: id, expandable: true, expanded: false });
+  const hidden: GraphNode = { id: "a1", kind: "asset", label: "a1", package: "Beta", asset_id: "a1", expandable: true, expanded: false };
+  const reply = (nodes: GraphNode[]) => new Response(JSON.stringify({ ...empty, nodes }));
+
+  /** `answer(isNeighbourExpansion, nthRequest)` returns the nodes, or a promise to hold the response back. */
+  async function setup(iid: string, answer: (expansion: boolean, n: number) => GraphNode[] | Promise<GraphNode[]>) {
+    let n = 0;
+    vi.stubGlobal("fetch", vi.fn(async (_u: string, init?: RequestInit) => {
+      const { direction } = JSON.parse(String(init?.body)) as { direction: string };
+      return reply(await answer(direction === "outgoing", ++n));
+    }));
+    const { result } = renderHook(() => useGraph({ instanceId: iid, selection: ["pkg:Acme"], mock: false }));
+    await waitFor(() => expect(result.current.state.nodes["pkg:Acme"]).toBeDefined());
+    return result;
+  }
+  const ids = (r: { current: ReturnType<typeof useGraph> }) => Object.keys(r.current.state.nodes).sort();
+  const deferred = () => {
+    let release!: (nodes: GraphNode[]) => void;
+    const promise = new Promise<GraphNode[]>((res) => { release = res; });
+    return { promise, release };
+  };
+
+  test("an expansion that resolves while the refresh is in flight survives it", async () => {
+    const held = deferred();
+    const r = await setup("i-late", (expansion, n) => (expansion ? [pkg("Late")] : n === 1 ? [pkg("Acme")] : held.promise));
+    act(() => scanStore.finished("i-late"));
+    await act(() => r.current.expandNeighbors(acme, "outgoing"));
+    await act(async () => held.release([pkg("Acme"), pkg("Fresh")]));
+    await waitFor(() => expect(ids(r)).toEqual(["pkg:Acme", "pkg:Fresh", "pkg:Late"]));
+  });
+
+  test("an expansion started before the scan does not merge pre-scan data after it", async () => {
+    const held = deferred();
+    const r = await setup("i-old", (expansion, n) => (!expansion ? [pkg("Acme")] : n === 2 ? held.promise : [pkg("New")]));
+    let done!: Promise<void>;
+    act(() => { done = r.current.expandNeighbors(acme, "outgoing"); });
+    await act(async () => scanStore.finished("i-old"));
+    await act(async () => { held.release([pkg("Old")]); await done; });
+    expect(ids(r)).toEqual(["pkg:Acme", "pkg:New"]);
+  });
+
+  test("a refresh does not bring back assets hidden with 'Hide all assets'", async () => {
+    let scans = 0;
+    const r = await setup("i-hide", (expansion) => (expansion ? [hidden, pkg("Beta")] : [pkg("Acme"), ...(scans ? [pkg("Fresh")] : [])]));
+    await act(() => r.current.expandNeighbors(acme, "outgoing"));
+    await act(async () => r.current.expandPackage("Beta"));
+    await act(async () => r.current.collapsePackage("Beta"));
+    scans++;
+    await act(async () => scanStore.finished("i-hide"));
+    await waitFor(() => expect(ids(r)).toContain("pkg:Fresh"));
+    expect(ids(r)).toEqual(["pkg:Acme", "pkg:Beta", "pkg:Fresh"]);
+  });
+});
