@@ -30,6 +30,7 @@ import fnmatch
 import hashlib
 import inspect
 import logging
+import os
 import threading
 import time
 from collections.abc import Awaitable, Callable
@@ -40,12 +41,11 @@ from time import perf_counter
 from typing import Any, TypeVar
 
 from fastapi import FastAPI
-from sqlalchemy import delete, exists, func, or_, select, update
+from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.database.models import (
     Asset,
-    AssetSnapshot,
     AssetTicket,
     Dependency,
     IntegrationServerInstance,
@@ -57,7 +57,7 @@ from app.database.models import (
 )
 from app.dependencies.resolver import RawRef, resolve_references, store_dependencies
 from app.scanner.asset_scanner import split_qualified_name
-from app.scanner.asset_types import REGISTRY
+from app.scanner.asset_types import REGISTRY, UNKNOWN_TYPE
 from app.scanner.change_log import parse_change_log
 from app.scanner.fixture_source import FixtureInventorySource
 from app.scanner.folder_source import FolderInventorySource, ScanStopped
@@ -69,6 +69,7 @@ from app.scanner.inventory_source import (
     SourceError,
 )
 from app.scanner.package_scanner import fetch_package
+from app.security import is_network_path
 from app.services.cache_service import TTLCache
 from app.services.scan_config import parse_concurrency
 
@@ -79,6 +80,7 @@ T = TypeVar("T")
 _SOURCE_METHODS = ("server_reported", "static")
 KINDS = ("full", "incremental", "package", "code", "code_incremental")
 CODE_KINDS = ("code", "code_incremental")  # text search only; optionally one package (target_package)
+SCAN_ERRORS_KEEP = 20  # scans per instance whose scan_error rows are kept; the scan rows themselves stay
 ACTIVE_STATUSES = ("queued", "running")
 SourceFactory = Callable[[IntegrationServerInstance], "InventorySource | Awaitable[InventorySource]"]
 
@@ -114,6 +116,9 @@ def default_source_factory(app: FastAPI) -> SourceFactory:
             folder = str(cfg.get("folder_path") or "").strip()
             if not folder:
                 raise SourceError("scan_config.folder_path is required for source=folder", retryable=False)
+            folder = os.path.expanduser(folder)  # instances saved before ~ was expanded on save
+            if is_network_path(folder):
+                raise SourceError("Network (UNC) paths are not accepted: use a local or mapped drive", retryable=False)
             return FolderInventorySource(Path(folder), analyze_code=bool(cfg.get("analyze_code")))
         raise SourceError(
             "this instance is not a local-folder instance (scan_config.source must be 'folder')", retryable=False
@@ -211,6 +216,13 @@ def _add_errors(sf, scan_id: str, instance_id: str, errors: list[ErrorRec]) -> N
         _insert_errors(s, scan_id, instance_id, errors)
 
 
+def _prune_scan_errors(sf, instance_id: str) -> None:
+    with sf() as s, s.begin():
+        newest = (select(Scan.id).where(Scan.instance_id == instance_id)
+                  .order_by(Scan.started_at.desc(), Scan.id.desc()).limit(SCAN_ERRORS_KEEP))  # fmt: skip
+        s.execute(delete(ScanError).where(ScanError.instance_id == instance_id, ScanError.scan_id.not_in(newest)))
+
+
 def _load_known_checksums(sf, instance_id: str, package: str) -> dict[AssetKey, str]:
     """Server-origin checksums of clean assets; only these may justify skipping a re-read."""
     out: dict[AssetKey, str] = {}
@@ -299,7 +311,12 @@ def _persist_package(
         for ra in assets:
             key = (ra.qualified_name, ra.asset_type or "")
             a = existing.get(key)
-            out.seen.add((info.name, *key))
+            kept: list[Asset] = []  # known assets that could not be read this time (their type is unknown)
+            if ra.extraction_status == "error" and key[1] == UNKNOWN_TYPE:
+                kept = [r for (qn, _), r in existing.items() if qn == ra.qualified_name and r.removed_at is None]
+            out.seen.update((info.name, ra.qualified_name, r.asset_type) for r in kept)
+            if not kept:
+                out.seen.add((info.name, *key))
             if ra.stub:
                 if a is not None and a.checksum == ra.checksum:
                     a.last_scanned_at, a.removed_at = now, None
@@ -315,7 +332,7 @@ def _persist_package(
                 c["extraction_errors"] += 1
             if ra.extraction_status == "error":
                 # Keep previously extracted metadata; record only the failure.
-                if a is None:
+                if not kept and a is None:
                     a = Asset(id=new_id(), instance_id=instance_id, package_id=pkg.id, package_name=info.name,
                               qualified_name=ra.qualified_name, asset_type=ra.asset_type or "", raw=ra.raw,
                               first_discovered_at=now)  # fmt: skip
@@ -324,9 +341,10 @@ def _persist_package(
                     c["assets_discovered"] += 1
                 else:
                     c["assets_unchanged"] += 1
-                a.extraction_status, a.extraction_error = "error", ra.extraction_error or "extraction failed"
-                a.references_error, a.dependents_error = ra.references_error, ra.dependents_error
-                a.last_scanned_at, a.removed_at = now, None
+                for row in kept or [a]:
+                    row.extraction_status, row.extraction_error = "error", ra.extraction_error or "extraction failed"
+                    row.references_error, row.dependents_error = ra.references_error, ra.dependents_error
+                    row.last_scanned_at, row.removed_at = now, None
                 continue
             is_new = a is None
             changed = is_new or a.checksum != ra.checksum
@@ -348,8 +366,6 @@ def _persist_package(
             _apply_full(a, ra, now)
             if comment_changed:
                 _store_change_info(s, a, ra.description)
-            if changed:
-                s.add(AssetSnapshot(asset_id=a.id, scan_id=scan_id, checksum=ra.checksum, raw=ra.raw))
             if changed or force or retry or revived:
                 out.changed_ids.append(a.id)
                 for e in ra.references:
@@ -378,17 +394,16 @@ def _refresh_dependencies(
 ) -> tuple[int, int]:
     """Replace server-reported dependencies of changed assets; returns (inserted, unresolved)."""
     with sf() as s, s.begin():
+        ours = (Dependency.instance_id == instance_id, Dependency.discovery_method.in_(_SOURCE_METHODS))
         for chunk in _chunks(changed_ids):
-            s.execute(
-                delete(Dependency).where(
-                    Dependency.instance_id == instance_id,
-                    Dependency.discovery_method.in_(_SOURCE_METHODS),
-                    or_(
-                        Dependency.source_asset_id.in_(chunk),
-                        Dependency.evidence["reported_by"].as_string().in_(chunk),
-                    ),
-                )
-            )
+            s.execute(delete(Dependency).where(*ours, Dependency.source_asset_id.in_(chunk)))
+        if changed_ids:
+            # Edges reported by the TARGET ("dependents"). Read once: the JSON value has no index.
+            reporter = Dependency.evidence["reported_by"].as_string()
+            changed = set(changed_ids)
+            rows = s.execute(select(Dependency.id, reporter).where(*ours, reporter != Dependency.source_asset_id))
+            for chunk in _chunks([i for i, owner in rows if owner in changed]):
+                s.execute(delete(Dependency).where(Dependency.id.in_(chunk)))
         result = resolve_references(s, instance_id, refs)
         inserted = store_dependencies(s, instance_id, result.dependencies, scan_id=scan_id)
         unresolved = result.unresolved_count
@@ -402,7 +417,8 @@ def _reresolve_unresolved(s: Session, instance_id: str, scan_id: str) -> None:
         select(Dependency, Asset)
         .join(Asset, Asset.id == Dependency.source_asset_id)
         .where(Dependency.instance_id == instance_id, Dependency.resolution_status == "unresolved",
-               Dependency.target_asset_id.is_(None), Dependency.discovery_method.in_(_SOURCE_METHODS),
+               Dependency.target_asset_id.is_(None),
+               Dependency.discovery_method.in_((*_SOURCE_METHODS, "inferred")),
                Asset.removed_at.is_(None))
     ).all()  # fmt: skip
     if not rows:
@@ -412,7 +428,7 @@ def _reresolve_unresolved(s: Session, instance_id: str, scan_id: str) -> None:
                other_qualified_name=d.target_ref or "", other_package=d.target_package,
                relationship_type=d.relationship_type, evidence_source=d.evidence_source,
                discovery_method=d.discovery_method,
-               evidence={k: v for k, v in (d.evidence or {}).items() if k == "reported_by"})
+               evidence={k: v for k, v in (d.evidence or {}).items() if k != "ambiguous_candidates"})
         for d, a in rows
     ]  # fmt: skip
     result = resolve_references(s, instance_id, refs)
@@ -421,8 +437,11 @@ def _reresolve_unresolved(s: Session, instance_id: str, scan_id: str) -> None:
         return
     store_dependencies(s, instance_id, resolved, scan_id=scan_id)
     s.flush()
+    found = {(d.source_asset_id, d.relationship_type) for d in resolved}
     for d, _a in rows:
         # drop the stale unresolved row once a resolved edge to a same-named target exists
+        if (d.source_asset_id, d.relationship_type) not in found:  # one query per row is too slow for all
+            continue
         covered = s.scalar(
             select(
                 exists().where(
@@ -595,7 +614,10 @@ def _code_save(sf, instance_id: str, scan_id: str, found: _CodeSearch) -> int:
     with sf() as s, s.begin():
         s.execute(delete(Dependency).where(
             Dependency.instance_id == instance_id, Dependency.evidence_source == EVIDENCE_SOURCE,
-            Dependency.source_package.in_(found.analysed)))
+            Dependency.source_package.in_(found.analysed),
+            # an unreadable asset could not be searched: keep what was found in it before
+            Dependency.source_asset_id.not_in(select(Asset.id).where(
+                Asset.instance_id == instance_id, Asset.extraction_status == "error"))))
         for pname, res in found.results.items():
             _apply_code_notes(s, instance_id, pname, res.searched, res.missing_source, found.structural)
         for pname, fp in found.fingerprints.items():  # remember what was searched, for incremental code scans
@@ -625,12 +647,16 @@ def _invalidate_instance_checksums(sf, instance_ids: set[str] | list[str]) -> No
 def _mark_removed(
     sf, instance_id: str, seen: set[tuple[str, str, str]], package_names: set[str],
     skipped_packages: frozenset[str] | set[str] = frozenset(),
-) -> int:
+    *, scan_id: str, refs: list[RawRef],
+) -> tuple[int, int | None]:
     """Mark assets that are no longer there as removed.
 
     ``skipped_packages`` are packages that exist but were excluded from this scan: they are
     left alone. Edges from removed assets are deleted; edges that pointed at them become
-    unresolved so no reader shows a link to something that is gone.
+    unresolved so no reader shows a link to something that is gone, then resolved again (in the same
+    transaction): while the old copy was alive, a moved target was ambiguous. ``refs`` are this scan's
+    references; the second value returned is how many source-reported ones are still unresolved, or None
+    when nothing was removed.
     """
     now = utcnow()
     with sf() as s, s.begin():
@@ -652,6 +678,7 @@ def _mark_removed(
                         select(Asset.qualified_name).where(Asset.id == Dependency.target_asset_id).scalar_subquery(),
                     ),
                     target_asset_id=None,
+                    target_package=None,  # the old package must not restrict the new lookup
                     resolution_status="unresolved",
                 )
             )
@@ -661,7 +688,15 @@ def _mark_removed(
                    Package.name.not_in(package_names | set(skipped_packages)))
             .values(removed_at=now)
         )  # fmt: skip
-        return len(gone)
+        if not gone:
+            return 0, None
+        _reresolve_unresolved(s, instance_id, scan_id)
+        # references that were never stored (ambiguous code references, inverted "dependents" entries)
+        result = resolve_references(s, instance_id, refs)
+        store_dependencies(s, instance_id, [d for d in result.dependencies if d.target_asset_id], scan_id=scan_id)
+        unresolved = sum(1 for d in result.dependencies
+                         if d.target_asset_id is None and d.discovery_method in _SOURCE_METHODS)  # fmt: skip
+        return len(gone), unresolved
 
 
 def _recover_interrupted(sf) -> int:
@@ -957,6 +992,10 @@ class ScanManager:
         try:
             await self._db(_write_scan, self.sf, run.scan_id, status="running", started_at=utcnow(),
                            progress=run.progress)  # fmt: skip
+            try:  # here, not after the final write: a finished scan must free its slot and cache at once
+                await self._db(_prune_scan_errors, self.sf, iid)
+            except Exception:  # noqa: BLE001 - housekeeping must not fail a scan
+                log.exception("could not prune old scan errors")
             run.heartbeat = asyncio.create_task(self._heartbeat(run))
             status = await self._execute(run)
         except asyncio.CancelledError:
@@ -1099,6 +1138,7 @@ class ScanManager:
                 await self._db(_invalidate_checksums, self.sf, run.changed_ids)
             run.add_time("dependencies_s", perf_counter() - t_dep)
 
+        code_refs: list[RawRef] = []
         if not run.cancel.is_set() and getattr(source, "analyze_code", False) and (run.successes or run.kind in CODE_KINDS):
             run.phase = "code analysis"
             await self._persist_activity(run, force=True)
@@ -1115,6 +1155,7 @@ class ScanManager:
                     await self._persist_activity(run, force=True)
                     run.counters.dependencies_discovered += await self._db(
                         _code_save, self.sf, iid, run.scan_id, search)
+                    code_refs = search.refs
                     run.activity = None
                 if warns:
                     await self._db(_add_errors, self.sf, run.scan_id, iid,
@@ -1139,9 +1180,12 @@ class ScanManager:
             run.phase = "removal"
             t_rm = perf_counter()
             try:
-                run.counters.assets_removed = await self._db(
-                    _mark_removed, self.sf, iid, run.seen, names, skipped
-                )
+                run.counters.assets_removed, unresolved = await self._db(
+                    _mark_removed, self.sf, iid, run.seen, names, skipped,
+                    scan_id=run.scan_id, refs=[*run.refs, *code_refs],
+                )  # fmt: skip
+                if unresolved is not None:
+                    run.counters.unresolved_references = unresolved
             except Exception as exc:  # noqa: BLE001
                 run.counters.api_errors += 1
                 await self._db(_add_errors, self.sf, run.scan_id, iid,

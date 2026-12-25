@@ -4,9 +4,12 @@ import type { GraphDirection, GraphFilters, GraphNode, GraphRequest, GraphRespon
 import {
   EXPAND_ALL_LIMIT, buildRequest, graphReducer, initialGraphState, pkgName, relatedEntries, relatedEntriesForToggle,
 } from "../stores/graphStore";
+import { scanStore, useScanTick } from "../stores/scanStore";
 import { mockGraph } from "../components/DependencyGraph/mock";
 import { withStructuralEdges } from "../components/DependencyGraph/structure";
 import { layoutGraph, type LayoutDirection, type Size } from "../components/DependencyGraph/layout";
+import { simpleGraphLayout } from "../components/DependencyGraph/simpleLayout";
+import { ELK_MAX_EDGES, ELK_MAX_NODES } from "../components/Changes/ChangesGraph/layout";
 
 export interface UseGraphOptions {
   instanceId?: string;
@@ -24,6 +27,12 @@ export function referenceAssetIds(selection: string[]): Set<string> {
   return new Set(selection.filter((s) => !s.startsWith("pkg:") && !s.startsWith("ticket:")).map((s) => s.replace(/^asset:/, "")));
 }
 
+/** A response without the assets of the hidden packages, and without their edges. */
+function withoutHidden(r: GraphResponse, hidden: Set<string>): GraphResponse {
+  const gone = new Set(r.nodes.filter((n) => n.kind === "asset" && hidden.has(n.package)).map((n) => n.id));
+  return { ...r, nodes: r.nodes.filter((n) => !gone.has(n.id)), edges: r.edges.filter((e) => !gone.has(e.source) && !gone.has(e.target)) };
+}
+
 export function useGraph({ instanceId, selection, mock, extraReferences }: UseGraphOptions) {
   const useMock = mock ?? isMockMode();
   const [state, dispatch] = useReducer(graphReducer, initialGraphState);
@@ -32,6 +41,8 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
   const [layoutDir, setLayoutDir] = useState<LayoutDirection>("RIGHT");
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
   const [layoutTick, setLayoutTick] = useState(0);
+  // Set while the graph is shown in the simple grid: too large for ELK, or ELK failed.
+  const [fallback, setFallback] = useState<"big" | "failed" | null>(null);
   // Sizes the user set (drag handles or "Resize to text"); the layout leaves room for them.
   const sizesRef = useRef<Record<string, Size>>({});
   const [resetTick, setResetTick] = useState(0);
@@ -39,6 +50,14 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
   // aborted replace request is retried as a replace (not downgraded to a merge by the next request).
   const appliedReplaceKey = useRef<string | null>(null);
   const ready = useMock || !!instanceId;
+  const scanTick = useScanTick(instanceId);
+  const appliedScanTick = useRef(scanTick);
+  // Neighbour expansions are only merged into the graph (not part of the primary request): replayed after a scan.
+  const neighbors = useRef(new Map<string, { nodeId: string; overrides: Partial<GraphRequest> }>());
+  // Packages hidden with "Hide all assets": replayed expansions must not bring their assets back.
+  const hidden = useRef(new Set<string>());
+  // True while the last change came from a scan refetch: the view must then not be re-fitted.
+  const keepViewRef = useRef(false);
 
   const run = useCallback(
     async (req: GraphRequest, signal?: AbortSignal): Promise<GraphResponse> =>
@@ -49,25 +68,56 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
   const selKey = selection.join("|");
   const replaceKey = JSON.stringify([instanceId, selKey, state.direction, state.depth, state.filters, state.related, resetTick]);
   const expandedKey = state.expandedPackages.join("|");
+  // An "Expand" answer for another instance or graph is dropped. expandNeighbors compares replaceKey; expandRelated
+  // leaves `related` out: it changes it itself, and overlapping calls must both apply.
+  const graphKey = JSON.stringify([instanceId, selKey, state.direction, state.depth, state.filters, resetTick]);
+  const latest = useRef({ graphKey, replaceKey });
+  latest.current = { graphKey, replaceKey };
 
-  // Primary lazy load: replaces the graph when the query changes, merges when only expansion changed.
+  // Primary lazy load: replaces the graph when the query changes or a scan finished, merges when only expansion changed.
   useEffect(() => {
     if (!ready) return;
     const ctrl = new AbortController();
     const replace = appliedReplaceKey.current !== replaceKey;
+    const refresh = appliedScanTick.current !== scanTick;
     const req = buildRequest(instanceId ?? "mock", selKey ? selKey.split("|") : [], state);
     setLoading(true);
     setError(null);
-    run(req, ctrl.signal)
-      .then((response) => {
-        if (ctrl.signal.aborted) return;
-        if (replace) appliedReplaceKey.current = replaceKey;
-        dispatch({ type: replace ? "replace" : "merge", response });
-      })
+    const load = async () => {
+      const responses = [await run(req, ctrl.signal)];
+      if (refresh && !replace) {
+        const done = new Set<object>();
+        // shortcut: an expansion whose seed node was collapsed away is not replayed, so its neighbours drop on refresh.
+        let todo = [...neighbors.current.values()].filter((n) => state.nodes[n.nodeId]);
+        // Again until nothing new: expansions can resolve while this refresh is in flight.
+        while (todo.length) {
+          todo.forEach((n) => done.add(n));
+          const replayed = await Promise.all(todo.map((n) => run(buildRequest(instanceId ?? "mock", [], state, n.overrides), ctrl.signal)));
+          responses.push(...replayed.map((r) => withoutHidden(r, hidden.current)));
+          todo = [...neighbors.current.values()].filter((n) => !done.has(n));
+        }
+      }
+      if (ctrl.signal.aborted) return;
+      if (replace) {
+        appliedReplaceKey.current = replaceKey;
+        neighbors.current.clear();
+        hidden.current.clear();
+      }
+      appliedScanTick.current = scanTick;
+      keepViewRef.current = refresh && !replace;
+      const response = {
+        ...responses[0],
+        nodes: responses.flatMap((r) => r.nodes),
+        edges: responses.flatMap((r) => r.edges),
+        truncated: responses.some((r) => r.truncated),
+      };
+      dispatch({ type: replace || refresh ? "replace" : "merge", response });
+    };
+    load()
       .catch((e: unknown) => { if (!ctrl.signal.aborted) setError(e instanceof Error ? e.message : String(e)); })
       .finally(() => { if (!ctrl.signal.aborted) setLoading(false); });
     return () => ctrl.abort();
-  }, [ready, replaceKey, expandedKey, run]);
+  }, [ready, replaceKey, expandedKey, scanTick, run]);
 
   const nodes = useMemo(() => Object.values(state.nodes), [state.nodes]);
   const edges = useMemo(() => withStructuralEdges(nodes, Object.values(state.edges), state.related), [nodes, state.edges, state.related]);
@@ -76,9 +126,16 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
   const idSig = useMemo(() => nodes.map((n) => n.id).sort().join(",") + "#" + edges.map((e) => e.id).sort().join(","), [nodes, edges]);
   useEffect(() => {
     let alive = true;
-    layoutGraph(nodes, edges, layoutDir, sizesRef.current).then((p) => { if (alive) setPositions(p); }).catch((e: unknown) => {
-      if (alive) setError(e instanceof Error ? e.message : String(e));
-    });
+    const simple = (why: "big" | "failed") => {
+      setPositions(simpleGraphLayout(nodes, sizesRef.current));
+      setFallback(why);
+    };
+    // ELK runs on the main thread, so a large graph must not reach it.
+    if (nodes.length > ELK_MAX_NODES || edges.length > ELK_MAX_EDGES) simple("big");
+    else layoutGraph(nodes, edges, layoutDir, sizesRef.current).then(
+      (p) => { if (alive) { setPositions(p); setFallback(null); } },
+      () => { if (alive) simple("failed"); },
+    );
     return () => { alive = false; };
   }, [idSig, layoutDir, layoutTick]);
 
@@ -109,22 +166,33 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
     const isPkg = node.kind === "package";
     const seeds = isPkg ? packageLookupSeeds(pkgName(node)) : node.asset_id ? [node.asset_id] : [];
     if (!seeds.length) return;
-    const req = buildRequest(instanceId ?? "mock", [], state, {
-      level: isPkg ? "package" : "entity", seeds, direction, depth: 1,
-    });
+    const overrides: Partial<GraphRequest> = { level: isPkg ? "package" : "entity", seeds, direction, depth: 1 };
+    const stale = () => latest.current.replaceKey !== replaceKey;
     setLoading(true);
     try {
-      dispatch({ type: "merge", response: await run(req) });
+      // Asked again if a scan finished meanwhile: the answer would be pre-scan data.
+      let tick: number;
+      let response: GraphResponse;
+      do {
+        tick = scanStore.tick(instanceId ?? "");
+        response = await run(buildRequest(instanceId ?? "mock", [], state, overrides));
+      } while (!stale() && tick !== scanStore.tick(instanceId ?? ""));
+      if (stale()) return;
+      for (const n of response.nodes) if (n.kind === "asset") hidden.current.delete(n.package);
+      neighbors.current.set(`${node.id}|${direction}`, { nodeId: node.id, overrides });
+      keepViewRef.current = false;
+      dispatch({ type: "merge", response });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (!stale()) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      if (!stale()) setLoading(false);
     }
-  }, [instanceId, packageLookupSeeds, run, state]);
+  }, [instanceId, packageLookupSeeds, replaceKey, run, state]);
 
   /** "Expand outgoing/incoming" on a package: show only the entities of its neighbours that relate to it. */
   const expandRelated = useCallback(async (node: GraphNode, direction: "outgoing" | "incoming") => {
     const anchor = pkgName(node);
+    const stale = () => latest.current.graphKey !== graphKey;
     setLoading(true);
     try {
       // Look the neighbours up first so packages that are not on the graph yet are found too. A ticket package is
@@ -132,15 +200,16 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
       const found = await run(buildRequest(instanceId ?? "mock", [], { ...state, related: [] }, {
         level: "package", seeds: packageLookupSeeds(anchor), direction, depth: 1,
       }));
+      if (stale()) return;
       const entries = relatedEntries([...Object.values(state.edges), ...found.edges], anchor, direction);
       if (!entries.length) setError(`No ${direction} dependencies of ${anchor} found.`);
       else dispatch({ type: "addRelated", entries, origin: anchor, menu: true });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (!stale()) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      if (!stale()) setLoading(false);
     }
-  }, [instanceId, packageLookupSeeds, run, state]);
+  }, [instanceId, graphKey, packageLookupSeeds, run, state]);
 
   const collapseRelated = useCallback((name: string, direction?: "outgoing" | "incoming") => {
     dispatch({
@@ -160,14 +229,15 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
   return {
     sizesRef,
     references, referenceAssets, expandRelated, collapseRelated, toggleRelated,
-    state, nodes, edges, positions, loading, error, ready, layoutDir,
+    state, nodes, edges, positions, fallback, loading, error, ready, layoutDir, keepViewRef,
     truncated: state.truncated,
-    setLayoutDir,
-    relayout: () => setLayoutTick((t) => t + 1),
-    expandPackage: (name: string) => dispatch({ type: "expandPackage", name }),
-    collapsePackage: (name: string) => dispatch({ type: "collapsePackage", name }),
+    setLayoutDir: (dir: LayoutDirection) => { keepViewRef.current = false; setLayoutDir(dir); },
+    relayout: () => { keepViewRef.current = false; setLayoutTick((t) => t + 1); },
+    expandPackage: (name: string) => { hidden.current.delete(name); dispatch({ type: "expandPackage", name }); },
+    collapsePackage: (name: string) => { keepViewRef.current = false; hidden.current.add(name); dispatch({ type: "collapsePackage", name }); },
     expandAll: () => {
       const names = nodes.filter((n) => n.kind === "package").map(pkgName).slice(0, EXPAND_ALL_LIMIT);
+      names.forEach((n) => hidden.current.delete(n));
       dispatch({ type: "setExpanded", names: [...state.expandedPackages, ...names] });
     },
     setDirection: (direction: GraphDirection) => dispatch({ type: "setDirection", direction }),

@@ -54,8 +54,7 @@ def sanitize_raw(raw: dict[str, Any] | None) -> dict[str, Any] | None:
 def is_network_path(p: str) -> bool:
     """UNC / device paths (``\\\\host\\share``, ``//host/share``, ``\\\\?\\``): opening one makes Windows
     contact that host and send the user's credentials hash. Local drives only."""
-    s = p.strip()
-    return s.startswith(("\\\\", "//"))
+    return p.strip().replace("/", "\\").startswith("\\\\")
 
 
 # --- request guards ----------------------------------------------------------------------------------------

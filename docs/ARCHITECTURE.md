@@ -48,8 +48,8 @@ All server-scoped rows carry `instance_id`.
 | `ticket_pool` | instance_id (FK, cascade), ticket (upper-cased), added_at; PK instance_id+ticket: the reference tickets of the Release check (max 200 per instance) |
 | `dependency` | id, instance_id, source_asset_id, target_asset_id (NULL if unresolved), source_package, target_package, target_ref (raw text), relationship_type, discovery_method, evidence_source, confidence, resolution_status, extracted_at, evidence JSON, scan_id |
 | `scan` | id, instance_id, kind (full/incremental/package), status, started/ended_at, counters (packages, discovered, updated, unchanged, removed, deps, unresolved, extraction_errors, api_errors), complete (bool: only complete scans may mark removals) |
-| `scan_error` | id, scan_id, package_name, asset_name, phase, category (api/extraction/permission/timeout), message |
-| `asset_snapshot` | id, asset_id, scan_id, checksum, raw JSON, captured_at |
+| `scan_error` | id, scan_id, package_name, asset_name, phase, category (api/extraction/permission/timeout), message; rows are kept only for the 20 most recent scans of an instance |
+| `asset_snapshot` | id, asset_id, scan_id, checksum, raw JSON, captured_at (no longer written; kept for existing databases) |
 | `application_settings` | key, value JSON |
 | `asset_fts` | FTS5 virtual table (name, qualified_name, description, package) + trigram table when SQLite supports it (3.54 here does) |
 
@@ -83,7 +83,7 @@ Graph building = backend BFS with depth/limit caps, package aggregation done in 
 `Layout/` (resizable 3-pane shell, toolbar, about dialog) · `PackageTree/`
 (virtualized lazy tree, grouping by type, multi-select, context menu) ·
 `Search/` (debounced FTS, filters) · `DependencyGraph/` (React Flow canvas,
-custom nodes per type, package-group node, ELK layout worker, filter bar,
+custom nodes per type, package-group node, ELK layout on the main thread (grid fallback above 150 nodes or edges, or if it fails), filter bar,
 legend, coverage indicator) · `EntityDetails/` · `api/` (typed client, TanStack
 Query) · state: a small Zustand store for selection + graph (nodes/edges
 keyed by id → no duplicates). Graph data is fetched per expansion, never in bulk.
@@ -98,9 +98,9 @@ Flow props. Contrast (WCAG AA) is enforced by tests over the token pairs.
 
 PyInstaller one-folder; Vite `dist` bundled as `static/`; Alembic scripts bundled.
 Persistent dirs (`config/ data/ logs/ backups/`) resolve next to the executable
-(or `WM_EXPLORER_HOME`), never `sys._MEIPASS`. Startup: resolve dirs → migrate →
+(or `WM_EXPLORER_HOME`), never `sys._MEIPASS`. Startup: resolve dirs → copy DB if outdated, migrate →
 pick free port from 8000 → bind 127.0.0.1 → open browser → serve; SIGINT/SIGTERM
-/Ctrl-C shut down uvicorn cleanly. Native runners only (windows-latest, ubuntu-latest);
+/Ctrl-C shut down uvicorn cleanly. Releases are built natively on windows-latest only;
 the release job smoke-tests the built binary (health endpoint, DB created, restart persistence, path with spaces).
 
 ## 7. Milestones

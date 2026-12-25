@@ -17,4 +17,6 @@ export const settingsApi = {
     return Array.isArray(r) ? r : (r?.items ?? []);
   },
   restore: (file: string) => request<unknown>("POST", "/api/backup/restore", { file }),
+  restoreStatus: () => request<{ staged?: boolean }>("GET", "/api/backup/restore"),
+  cancelRestore: () => request<unknown>("DELETE", "/api/backup/restore"),
 };

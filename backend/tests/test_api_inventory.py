@@ -1,11 +1,12 @@
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.api import assets, instances, packages
 from app.api import search as search_api
-from app.database.models import Asset, IntegrationServerInstance, Package
+from app.database.models import Asset, IntegrationServerInstance, Package, Scan
 from app.main import create_app
 
 
@@ -241,3 +242,46 @@ def test_assets_with_errors_filter(client, seeded):
     assert names == ["billing:my-flow:x", "orders.api.v2:getOrder"]  # removed asset excluded
     r = client.get(f"/api/instances/{seeded['a']}/assets?with_errors=true&package=PkgOne")
     assert [x["qualified_name"] for x in r.json()["items"]] == ["orders.api.v2:getOrder"]
+
+
+def test_delete_instance_refused_while_a_scan_is_active(client, seeded):
+    sf = client.app.state.session_factory
+
+    def add_scan(iid, status):
+        with sf() as s:
+            scan = Scan(instance_id=iid, kind="full", status=status)
+            s.add(scan)
+            s.commit()
+            return scan.id
+
+    add_scan(seeded["b"], "running")  # another instance's scan does not block
+    for status in ("queued", "running"):
+        sid = add_scan(seeded["a"], status)
+        r = client.delete(f"/api/instances/{seeded['a']}")
+        assert r.status_code == 409 and "scan" in r.json()["detail"]
+        assert client.get(f"/api/instances/{seeded['a']}").status_code == 200
+        with sf() as s:
+            s.get(Scan, sid).status = "succeeded"
+            s.commit()
+    assert client.delete(f"/api/instances/{seeded['a']}").status_code == 204
+
+
+def test_tilde_in_folder_path_is_stored_expanded(client, tmp_path, monkeypatch):
+    (tmp_path / "Packages").mkdir()
+    (tmp_path / "Other").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # what Windows expands ~ from
+
+    def stored(r):
+        return Path(r.json()["scan_config"]["folder_path"])
+
+    r = client.post("/api/instances", json=inst_body("~/Packages"))
+    assert r.status_code == 201, r.text
+    assert "~" not in r.json()["scan_config"]["folder_path"] and stored(r) == tmp_path / "Packages"
+    r = client.put(f"/api/instances/{r.json()['id']}", json=inst_body("~/Other"))
+    assert r.status_code == 200 and stored(r) == tmp_path / "Other"
+    assert client.post("/api/instances", json=inst_body("~no-such-user-x/p", name="n")).status_code == 422
+    monkeypatch.setenv("HOME", "//server/share")
+    monkeypatch.setenv("USERPROFILE", r"\\server\share")
+    r = client.post("/api/instances", json=inst_body("~/Packages", name="u"))
+    assert r.status_code == 422 and "UNC" in r.json()["detail"]

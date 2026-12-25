@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { buildRequest, collapsePackage, graphReducer, highlightSets, initialGraphState, mergeGraph } from "./graphStore";
+import { MAX_NODES, buildRequest, collapsePackage, graphReducer, highlightSets, initialGraphState, mergeGraph } from "./graphStore";
 import { mockGraph } from "../components/DependencyGraph/mock";
-import type { GraphResponse } from "../api/graphTypes";
+import type { GraphEdge, GraphNode, GraphResponse } from "../api/graphTypes";
 
 const base = buildRequest("i1", [], initialGraphState);
 const pkgGraph = mockGraph(base);
@@ -137,5 +137,45 @@ describe("related-entity expansion (reference packages)", () => {
     expect(buildRequest("i", ["pkg:Ref"], s).expand_related).toEqual([e]);
     s = graphReducer(s, { type: "dropRelated", drop: (x) => x.package === "Dep" });
     expect(s.related).toEqual([]);
+  });
+});
+
+describe("node limit", () => {
+  const n = (id: string): GraphNode => ({ id, kind: "asset", label: id, package: "P", expandable: true, expanded: false });
+  const res = (ids: string[], edges: [string, string][] = [], truncated = false) => ({
+    nodes: ids.map(n), truncated, stats: { nodes: ids.length, edges: edges.length, unresolved: 0 },
+    edges: edges.map(([source, target]): GraphEdge => ({
+      id: `${source}>${target}`, source, target, relationship_type: "references", confidence: "static",
+      resolution_status: "resolved", discovery_methods: [], count: 1, has_error: false,
+    })),
+  });
+  const many = Array.from({ length: MAX_NODES - 1 }, (_, i) => `a${i}`);
+
+  it("keeps existing nodes, adds up to the limit, drops edges to the rest and says truncated", () => {
+    const full = graphReducer(initialGraphState, { type: "replace", response: res(many) });
+    const s = graphReducer(full, { type: "merge", response: res(["a0", "x", "y"], [["a0", "x"], ["a0", "y"]]) });
+    expect(Object.keys(s.nodes)).toHaveLength(MAX_NODES);
+    expect(s.nodes.x).toBeDefined();
+    expect(s.nodes.y).toBeUndefined();
+    expect(Object.keys(s.edges)).toEqual(["a0>x"]);
+    expect(s.truncated).toBe(true);
+    // A later small merge must not clear the warning; a replace starts afresh.
+    expect(graphReducer(s, { type: "merge", response: res(["a1"]) }).truncated).toBe(true);
+    expect(graphReducer(s, { type: "replace", response: res(["a1"]) }).truncated).toBe(false);
+  });
+
+  it("keeps the warning on a merge after a collapse took the graph under the limit", () => {
+    const full = graphReducer(initialGraphState, { type: "replace", response: res(many) });
+    const cut = graphReducer(full, { type: "merge", response: res(["x", "y"]) });
+    const collapsed = graphReducer(cut, { type: "collapsePackage", name: "P" });
+    const s = graphReducer(collapsed, { type: "merge", response: res(["a1"]) });
+    expect(Object.keys(s.nodes).length).toBeLessThan(MAX_NODES);
+    expect(s.truncated).toBe(true);
+  });
+
+  it("applies to a replace too, counting unique ids", () => {
+    const s = graphReducer(initialGraphState, { type: "replace", response: res([...many, ...many, "x", "y"]) });
+    expect(Object.keys(s.nodes)).toHaveLength(MAX_NODES);
+    expect(s.truncated).toBe(true);
   });
 });

@@ -87,6 +87,81 @@ async def test_removed_asset_edges_become_unresolved(tmp_path):
     engine.dispose()
 
 
+def _trigger(root, pkg, ns, target):
+    w(root / pkg / "ns" / ns / "trg" / "node.ndf",
+      f'<Values version="2.0"><value name="node_type">trigger</value><value name="svc">{target}</value></Values>')
+
+
+def _edges_from(sf, qualified_name):
+    """(target package, status, method, file) of every edge leaving the asset."""
+    with sf() as s:
+        rows = s.execute(select(Dependency, Asset).join(Asset, Asset.id == Dependency.source_asset_id)
+                         .where(Asset.qualified_name == qualified_name, Asset.removed_at.is_(None))).all()
+        out = []
+        for d, _ in rows:
+            t = s.get(Asset, d.target_asset_id) if d.target_asset_id else None
+            assert t is None or t.removed_at is None
+            out.append((t and t.package_name, d.resolution_status, d.discovery_method, (d.evidence or {}).get("file")))
+    return out
+
+
+def _move_entity(root):
+    mkpkg(root, "D", {})
+    (root / "D/ns").mkdir()
+    shutil.move(root / "A/ns/m", root / "D/ns/m")
+
+
+def _rename_package(root):
+    shutil.move(root / "A", root / "D")
+
+
+@pytest.mark.parametrize("move", [_move_entity, _rename_package])
+async def test_moved_target_is_resolved_by_one_full_scan(tmp_path, move):
+    root = tmp_path / "P"
+    mkpkg(root, "A", {"m.x:svc": [], "a.y:caller": ["m.x:svc"]})
+    mkpkg(root, "C", {"c.z:caller": ["m.x:svc"]})
+    engine, sf, iid, mgr = setup_db(tmp_path, root)
+    await run(mgr, sf, iid)
+    move(root)
+    scan = await run(mgr, sf, iid)
+    assert scan.status == "succeeded" and scan.unresolved_references == 0
+    for caller in ("a.y:caller", "c.z:caller"):
+        assert _edges_from(sf, caller) == [("D", "resolved", "static", None)], caller
+    engine.dispose()
+
+
+async def test_moved_target_is_resolved_for_code_analysis_references(tmp_path):
+    root = tmp_path / "P"
+    mkpkg(root, "A", {"m.x:svc": []})
+    _trigger(root, "A", "a", "m.x:svc")
+    mkpkg(root, "C", {})
+    _trigger(root, "C", "c", "m.x:svc")
+    engine, sf, iid, mgr = setup_db(tmp_path, root, analyze_code=True)
+    await run(mgr, sf, iid)
+    _move_entity(root)
+    await run(mgr, sf, iid)
+    for src in ("a:trg", "c:trg"):
+        [(pkg, status, method, file)] = _edges_from(sf, src)
+        assert (pkg, status, method) == ("D", "resolved", "inferred"), src
+        assert file, src
+    engine.dispose()
+
+
+async def test_moved_target_keeps_edges_of_an_earlier_code_scan(tmp_path):
+    root = tmp_path / "P"
+    mkpkg(root, "A", {"m.x:svc": []})
+    mkpkg(root, "C", {})
+    _trigger(root, "C", "c", "m.x:svc")
+    engine, sf, iid, mgr = setup_db(tmp_path, root)  # analyze_code off
+    await run(mgr, sf, iid)
+    await run(mgr, sf, iid, "code")
+    _move_entity(root)
+    await run(mgr, sf, iid)
+    [(pkg, status, method, file)] = _edges_from(sf, "c:trg")
+    assert (pkg, status, method) == ("D", "resolved", "inferred") and file
+    engine.dispose()
+
+
 async def test_reresolved_edges_keep_static_evidence(tmp_path):
     root = tmp_path / "P"
     mkpkg(root, "pkgA", {"x:svcA": ["y:svcB"]})
@@ -720,3 +795,16 @@ def test_java_tokeniser_is_linear_on_pathological_files():
         java_members(b)
         find_name_positions(b, {"a:b"})
     assert time.time() - t < 20
+
+
+def test_factory_expands_home_in_a_stored_folder_path(tmp_path, monkeypatch):
+    for var in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(var, str(tmp_path))
+    mkpkg(tmp_path / "P", "pkg", {"p.q:svc": []})
+    build = default_source_factory(_App())
+    source = build(IntegrationServerInstance(scan_config={"source": "folder", "folder_path": "~/P"}))
+    assert source.root == tmp_path / "P"
+    for var in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(var, "//attacker/share")
+    with pytest.raises(SourceError, match="UNC"):
+        build(IntegrationServerInstance(scan_config={"source": "folder", "folder_path": "~/P"}))

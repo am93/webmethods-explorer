@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.database import repository as repo
@@ -150,6 +150,28 @@ def _tickets_of(s: Session, ids: Iterable[str]) -> dict[str, list[str]]:
     return {a: sorted(ts) for a, ts in out.items()}
 
 
+def _incomplete_ids(s: Session, ids: Iterable[str]) -> set[str]:
+    """Those of ``ids`` whose calls may be missing: extraction not ok, or references not (fully) read."""
+    out: set[str] = set()
+    for part in _chunks(sorted(ids)):
+        out.update(s.scalars(select(Asset.id).where(
+            Asset.id.in_(part), or_(Asset.extraction_status != "ok", Asset.references_error.is_not(None)))))
+    return out
+
+
+def _unresolved_refs_to(s: Session, instance_id: str, new: dict[str, tuple[str, str, str]]) -> int:
+    """Unresolved (also ambiguous) references of other assets that name an entity of the new ticket.
+    Matched by name only: a stored target package may be out of date. The new ticket's own count apart."""
+    n = 0
+    for part in _chunks(sorted({q for q, _, _ in new.values()})):
+        n += sum(src not in new for src in s.scalars(
+            select(Dependency.source_asset_id)
+            .join(Asset, Asset.id == Dependency.source_asset_id)
+            .where(Dependency.instance_id == instance_id, Dependency.target_asset_id.is_(None),
+                   Dependency.target_ref.in_(part), Asset.removed_at.is_(None))))
+    return n
+
+
 def release_check(s: Session, instance_id: str, ticket: str) -> dict:
     """Compare a (validated, normalised) new ticket with the instance's pool. See docs/API_CONTRACT.md."""
     warnings: list[str] = []
@@ -213,10 +235,26 @@ def release_check(s: Session, instance_id: str, ticket: str) -> dict:
                        Dependency.target_asset_id.is_(None))) or 0
     if unresolved:
         warnings.append(f"{unresolved} unresolved references of the new ticket were not checked")
+    incoming = _unresolved_refs_to(s, instance_id, new)
+    if incoming:
+        warnings.append(
+            f"{incoming} unresolved or ambiguous references to the new ticket's entities were not checked")
+    incomplete = _incomplete_ids(s, new.keys() | pool_ent.keys())
+    if incomplete:
+        n_new = len(incomplete & new.keys())
+        warnings.append(f"not fully analysed, so calls may be missing: {n_new} entities of the new ticket, "
+                        f"{len(incomplete) - n_new} of the pool")
 
     # Other ends: every one is loaded (alive only); the classification below decides which matter.
     others = {x for src, tgt, _ in rows for x in (src, tgt) if x not in info}
     info.update(_alive_assets(s, instance_id, others))
+    # An unreadable entity has no tickets (e.g. it moved and its node.ndf is broken): it may be a pool entity.
+    unreadable = sum(s.scalar(select(func.count()).select_from(Asset).where(
+        Asset.id.in_(part), Asset.instance_id == instance_id, Asset.removed_at.is_(None),
+        Asset.extraction_status == "error")) for part in _chunks(sorted(others)))
+    if unreadable:
+        warnings.append(
+            f"{unreadable} entities linked to the new ticket could not be read, so their tickets are unknown")
 
     # Classify each resolved row; one finding per unordered entity pair, strongest kind wins.
     best: dict[frozenset[str], tuple[int, str, str, str, str]] = {}  # pair -> (rank, kind, new, other, rel)

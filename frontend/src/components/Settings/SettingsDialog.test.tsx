@@ -44,14 +44,42 @@ test("restore requires confirmation and explains restart", async () => {
   const calls = setup();
   renderWithClient(<SettingsDialog onClose={() => {}} />);
   fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
-  expect(calls.some((c) => c.path === "/api/backup/restore")).toBe(false);
+  expect(calls.some((c) => c.method === "POST")).toBe(false);
   expect(screen.getByRole("alertdialog")).toHaveTextContent(/applied the next time the application starts/);
   fireEvent.click(screen.getByRole("button", { name: "Stage restore" }));
-  await waitFor(() => expect(calls.find((c) => c.path === "/api/backup/restore")?.body).toEqual({ file: "b1.db" }));
+  await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ file: "b1.db" }));
   const done = await screen.findByRole("status");
   expect(done).toHaveTextContent(/stop the app, then start it again/i);
   expect(done).not.toHaveTextContent(/restart/i);
   expect(screen.queryByRole("button", { name: /Shut down/ })).not.toBeInTheDocument();
+});
+
+test("a staged restore is shown and can be cancelled", async () => {
+  let staged = true;
+  const calls = setup((r) => {
+    if (r.path !== "/api/backup/restore") return undefined;
+    if (r.method === "DELETE") staged = false;
+    return { staged };
+  });
+  renderWithClient(<SettingsDialog onClose={() => {}} />);
+  expect(await screen.findByText(/A restore is staged/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel staged restore" }));
+  await waitFor(() => expect(screen.queryByText(/A restore is staged/)).not.toBeInTheDocument());
+  expect(calls.some((c) => c.method === "DELETE" && c.path === "/api/backup/restore")).toBe(true);
+});
+
+test("staging shows the staged notice and cancelling closes the confirmation", async () => {
+  let staged = false;
+  setup((r) => {
+    if (r.path !== "/api/backup/restore") return undefined;
+    if (r.method !== "GET") staged = r.method === "POST";
+    return { staged };
+  });
+  renderWithClient(<SettingsDialog onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: /Restore/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Stage restore" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Cancel staged restore" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
 });
 
 test("export links are plain download anchors", async () => {

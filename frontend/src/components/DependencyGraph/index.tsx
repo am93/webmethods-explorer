@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   Background, Controls, MarkerType, MiniMap, ReactFlow, ReactFlowProvider, useNodesInitialized, useNodesState, useReactFlow,
   type Edge, type OnNodesChange,
@@ -25,7 +25,8 @@ export interface DependencyGraphProps {
   extraReferences?: string[];
 }
 
-interface Menu { node: GraphNode; x: number; y: number }
+/** `opener` is the node element focus returns to when the menu closes. */
+interface Menu { node: GraphNode; x: number; y: number; opener: HTMLElement | null }
 
 function Inner({ selection, onSelectNode, instanceId, mock, extraReferences }: DependencyGraphProps) {
   const g = useGraph({ instanceId, selection, mock, extraReferences });
@@ -36,6 +37,44 @@ function Inner({ selection, onSelectNode, instanceId, mock, extraReferences }: D
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedEdge, setSelectedEdge] = useState<string | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
+  const menuRef = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    menuRef.current?.querySelector("button")?.focus();
+    // On window: Escape also works after focus left the menu (canvas drag, toolbar).
+    const esc = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      menu.opener?.focus();
+      setMenu(null);
+    };
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [menu]);
+  const closeMenu = () => { menu?.opener?.focus(); setMenu(null); };
+  const openMenu = (node: GraphNode, x: number, y: number, target: EventTarget) =>
+    setMenu({ node, x, y, opener: (target as Element).closest<HTMLElement>(".react-flow__node") });
+  /** Keyboard way in: the menu key, or Shift+F10 (Mac keyboards have no menu key). */
+  const onGraphKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
+    const el = (e.target as Element).closest<HTMLElement>(".react-flow__node");
+    const node = g.nodes.find((n) => n.id === el?.dataset.id);
+    if (!el || !node) return;
+    e.preventDefault();
+    const r = el.getBoundingClientRect();
+    openMenu(node, r.left + 8, r.top + 8, el);
+  };
+  const onMenuKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "Tab") {
+      e.preventDefault();
+      return closeMenu();
+    }
+    const items = [...menuRef.current!.querySelectorAll("button")];
+    const i = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: -1 }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    items.at(next % items.length)?.focus();
+  };
   const manual = useRef<Record<string, { x: number; y: number }>>({});
   const [legend, setLegend] = useState(true);
 
@@ -80,10 +119,10 @@ function Inner({ selection, onSelectNode, instanceId, mock, extraReferences }: D
   // Fit AFTER React Flow has measured the nodes (fitting earlier frames stale/unsized nodes).
   const initialized = useNodesInitialized();
   useEffect(() => {
-    if (!initialized) return;
+    if (!initialized || g.keepViewRef.current) return;
     const id = requestAnimationFrame(() => { rf.fitView({ duration: 200, padding: 0.15 }).catch(() => {}); });
     return () => cancelAnimationFrame(id);
-  }, [g.positions, initialized, rf]);
+  }, [g.positions, initialized, rf, g.keepViewRef]);
 
   const onNodesChange: OnNodesChange<FlowNode> = useCallback((changes) => {
     for (const c of changes) {
@@ -171,7 +210,7 @@ function Inner({ selection, onSelectNode, instanceId, mock, extraReferences }: D
           onLayoutDir={g.setLayoutDir} onDirection={g.setDirection} onDepth={g.setDepth}
           onExpandAll={g.expandAll} onFilters={g.setFilters}
         />
-        <div className="relative min-h-0 flex-1">
+        <div className="relative min-h-0 flex-1" onKeyDown={onGraphKeyDown}>
           <ReactFlow
             nodes={flowNodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange}
             className={theme.scheme} minZoom={0.1} maxZoom={2} fitView proOptions={{ hideAttribution: true }}
@@ -185,7 +224,7 @@ function Inner({ selection, onSelectNode, instanceId, mock, extraReferences }: D
               const node = (n as FlowNode).data.node;
               if (node.kind === "package" && node.expandable) g.toggleRelated(node);
             }}
-            onNodeContextMenu={(ev, n) => { ev.preventDefault(); setMenu({ node: (n as FlowNode).data.node, x: ev.clientX, y: ev.clientY }); }}
+            onNodeContextMenu={(ev, n) => { ev.preventDefault(); openMenu((n as FlowNode).data.node, ev.clientX, ev.clientY, ev.target); }}
             onEdgeClick={(_, e) => setSelectedEdge(e.id)}
             onPaneClick={() => { setMenu(null); setSelectedEdge(null); }}
           >
@@ -205,6 +244,13 @@ function Inner({ selection, onSelectNode, instanceId, mock, extraReferences }: D
           <div className="pointer-events-none absolute bottom-2 left-12 z-10 flex gap-2 text-[11px]">
             {g.loading && <span className="rounded bg-panel px-2 py-0.5 text-muted">Loading...</span>}
             {g.error && <span role="alert" className="rounded bg-panel px-2 py-0.5 text-red-300">{g.error}</span>}
+            {g.fallback && (
+              <span role="status" className="rounded bg-panel px-2 py-0.5 text-amber-300">
+                {g.fallback === "failed"
+                  ? "Graph layout failed - showing a simple layout"
+                  : "Large graph: shown in a simple grid (the full layout would be too slow). Narrow filters or depth to get it."}
+              </span>
+            )}
             {g.truncated && <span className="rounded bg-panel px-2 py-0.5 text-amber-300">Truncated at node limit; narrow filters or depth.</span>}
             {!g.loading && !g.error && g.nodes.length === 0 && <span className="rounded bg-panel px-2 py-0.5 text-muted">No dependencies found.</span>}
           </div>
@@ -217,11 +263,11 @@ function Inner({ selection, onSelectNode, instanceId, mock, extraReferences }: D
             </div>
           )}
           {menu && (
-            <ul role="menu" className="fixed z-50 w-48 rounded-md border border-line bg-panel py-1 text-xs shadow-xl" style={{ left: menu.x, top: menu.y }}>
+            <ul role="menu" aria-label="Node actions" ref={menuRef} onKeyDown={onMenuKeyDown} onContextMenu={(e) => e.preventDefault()} className="fixed z-50 w-48 rounded-md border border-line bg-panel py-1 text-xs shadow-xl" style={{ left: menu.x, top: menu.y }}>
               {menuItems(menu.node).map(([label, fn]) => (
                 <li key={label}>
                   <button role="menuitem" className="w-full px-3 py-1 text-left hover:bg-line"
-                    onClick={() => { fn(); setMenu(null); }}>{label}</button>
+                    onClick={() => { closeMenu(); fn(); }}>{label}</button>
                 </li>
               ))}
             </ul>

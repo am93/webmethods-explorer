@@ -3,7 +3,7 @@ import { DatabaseBackup, Download, Loader2, Power, RotateCcw } from "lucide-reac
 import { EXPORT_KINDS, exportUrl } from "../../api/settingsApi";
 import type { AppSettings } from "../../api/managementTypes";
 import { useInstances } from "../../hooks/useInventory";
-import { useBackupNow, useBackups, useRestoreBackup, useSaveSettings, useSettings } from "../../hooks/useSettings";
+import { useBackupNow, useBackups, useCancelRestore, useRestoreBackup, useSaveSettings, useSettings, useStagedRestore } from "../../hooks/useSettings";
 import { useSelection } from "../../stores/selectionStore";
 import ThemePicker from "./ThemePicker";
 import { dialogStore } from "../Instances/dialogStore";
@@ -58,6 +58,8 @@ function Backups() {
   const list = useBackups();
   const now = useBackupNow();
   const restore = useRestoreBackup();
+  const staged = useStagedRestore();
+  const cancel = useCancelRestore();
   const [confirm, setConfirm] = useState<string | null>(null);
   const canShutdown = useCanShutdown();
   return (
@@ -70,6 +72,17 @@ function Backups() {
       </div>
       {now.error && <div role="alert" className="text-xs text-red-400">Backup failed: {(now.error as Error).message}</div>}
       {list.error && <div role="alert" className="text-xs text-red-400">Failed to load backups: {(list.error as Error).message}</div>}
+      {staged.data?.staged && (
+        <div className="mb-2 flex items-center gap-2 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-300">
+          <span className="flex-1">A restore is staged: it replaces the current data the next time the application starts.</span>
+          <button
+            className={btn}
+            disabled={cancel.isPending}
+            onClick={() => cancel.mutate(undefined, { onSuccess: () => { restore.reset(); setConfirm(null); } })}
+          >Cancel staged restore</button>
+        </div>
+      )}
+      {(staged.error || cancel.error) && <div role="alert" className="text-xs text-red-400">Staged restore: {((cancel.error ?? staged.error) as Error).message}</div>}
       {list.data && !list.data.length && <div className="text-xs text-muted">No backups yet.</div>}
       <ul className="divide-y divide-line rounded border border-line">
         {list.data?.map((b) => (

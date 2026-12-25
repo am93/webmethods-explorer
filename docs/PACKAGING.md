@@ -2,7 +2,7 @@
 
 ## What is produced
 
-`WebMethodsExplorer-<tag>-<windows|linux>-x64.zip` (plus `.sha256`), one top-level folder:
+`WebMethodsExplorer-<tag>-windows-x64.zip` (plus `.sha256`), one top-level folder. Releases are Windows only.
 
 ```
 WebMethodsExplorer/
@@ -44,7 +44,7 @@ python packaging/make_icon.py                                   # regenerate pla
 ```
 
 Output goes to `dist-portable/` (git-ignore it if you build in-tree). Building on macOS works for
-development (`...-macos-arm64.zip`) but macOS is not a supported release target.
+development (`...-macos-arm64.zip`), as does Linux (`...-linux-x64.zip`), but neither is a release target.
 
 ## Smoke test
 
@@ -60,9 +60,9 @@ exit code `-15` on POSIX is expected; only a hang past 30 s fails.
 
 * Triggers: tag `v*.*.*` and manual `workflow_dispatch` (input `label`). Manual runs build, test and upload
   workflow artifacts only; **nothing is published**.
-* Matrix `windows-latest` and `ubuntu-latest`, native builds (PyInstaller cannot cross-compile): backend and
+* `windows-latest` only, a native build (PyInstaller cannot cross-compile): backend and
   frontend tests, frontend build, PyInstaller, smoke, artifact upload.
-* On a tag, the `publish` job (the only one with `contents: write`) creates the GitHub Release with both zips,
+* On a tag, the `publish` job (the only one with `contents: write`) creates the GitHub Release with the Windows zip,
   `SHA256SUMS.txt` and notes (`gh release create`, tags containing `-` are marked pre-release).
 * No secrets are used or embedded; only the automatic `GITHUB_TOKEN`.
 * To release: bump `__version__` in `backend/app/version.py`, then `git tag v0.1.0 && git push origin v0.1.0`
@@ -71,7 +71,14 @@ exit code `-15` on POSIX is expected; only a hang past 30 s fails.
 ## Upgrading and data retention
 
 Migrations run automatically at startup (`run_migrations`, Alembic `upgrade head`), so a new build upgrades an
-existing database in place.
+existing database in place. Before doing so the app copies the database to
+`backups/pre-migration-<old revision>-<time>.db` (listed with the other backups; the newest 3 are kept, plus the
+first copy taken at the revision being upgraded). If the copy cannot be written, the app does not migrate and
+does not start. Missing search triggers (left by an interrupted upgrade) are recreated at startup.
+To recover by hand, stop the app, copy a `pre-migration-*.db` file over `data/webmethods_explorer.db` and delete
+the database's `-wal` and `-shm` files. Use the first copy taken during this upgrade attempt (the time is in the
+name): a start after a failed migration copies the database again, by then possibly half-migrated, and an older copy
+belongs to an earlier upgrade.
 
 1. Quit the app. 2. Back up `data/` and `config/` (copy the folder). 3. Extract the new zip over the old folder, or
 copy `config/ data/ logs/ backups/` into the new folder. Overwriting replaces the executable and `_internal/`
@@ -80,15 +87,16 @@ and leaves user data untouched because the zip ships those directories empty (on
 4. Delete stale files in `_internal/` if you want a clean runtime (old files left behind by an over-extract are normally harmless).
 
 Downgrading across a migration is not supported (Alembic scripts only go forward in this app); restore the backup.
+A backup made by a newer version cannot be restored. A staged restore is shown in Settings -> Backups and can be
+cancelled there until the app is next started. A restore keeps the replaced database as `backups/pre-restore-<time>.db`;
+if that database is too damaged to copy, it is instead renamed, with its `-wal` and `-shm` files, to
+`data/damaged-<time>.db*`. The app never deletes these.
 User data is never stored in the temp extraction dir, so deleting the app folder is the only thing that removes it.
 
 ## Compatibility and known limits (honest notes)
 
-* **Linux:** PyInstaller binaries link against the glibc of the machine that built them. The Linux build is produced
-  on GitHub's `ubuntu-latest` runner, so it requires a glibc at least that new (and a matching x86-64 CPU
-  architecture). It is **not** a universally portable binary: older enterprise distributions (e.g. RHEL/CentOS 7)
-  and musl systems (Alpine) are not expected to work. Building inside an older-glibc container (manylinux-style)
-  would widen compatibility; this is not done yet.
+* **Linux:** no Linux build is released. A locally built one links against the glibc of the machine that built it,
+  so it needs a glibc at least that new and the same CPU architecture; musl systems (Alpine) are not expected to work.
 * **Windows:** built on `windows-latest`, x64 only, unsigned. SmartScreen / antivirus may warn on the first
   run of an unsigned PyInstaller exe; code signing is not set up. Some AV products flag PyInstaller bootloaders
   as false positives.
@@ -98,4 +106,4 @@ User data is never stored in the temp extraction dir, so deleting the app folder
   logs a warning and runs without the one-instance check.
 * Only the first free port from 8000 is used; it binds `127.0.0.1` only.
 * The app has no auto-update.
-* Not verified from the author's machine: Windows and Linux builds (see the workflow run for the actual result).
+* Not verified from the author's machine: the Windows build (see the workflow run for the actual result).

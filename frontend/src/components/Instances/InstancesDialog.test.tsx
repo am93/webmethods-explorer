@@ -40,6 +40,7 @@ test("delete asks for confirmation before calling the API", async () => {
   dialogStore.open("instances");
   fireEvent.click(await screen.findByRole("button", { name: "Delete DEV" }));
   expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+  expect(screen.getByRole("alertdialog")).toHaveTextContent(/release ticket pool.*rescan cannot/i);
   fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
   await waitFor(() => expect(calls.some((c) => c.method === "DELETE" && c.path === "/api/instances/i1")).toBe(true));
 });

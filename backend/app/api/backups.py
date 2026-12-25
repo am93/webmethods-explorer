@@ -32,6 +32,17 @@ def list_backups(request: Request):
     return [_out(i) for i in svc.list_backups(request.app.state.paths)]
 
 
+@router.get("/backup/restore")
+def restore_status(request: Request):
+    return {"staged": svc.pending_restore_exists(request.app.state.paths)}
+
+
+@router.delete("/backup/restore")
+def cancel_restore(request: Request):
+    svc.cancel_pending_restore(request.app.state.paths)
+    return {"staged": False}
+
+
 @router.post("/backup/restore")
 def restore(body: RestoreIn, request: Request):
     try:

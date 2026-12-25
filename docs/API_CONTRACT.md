@@ -13,7 +13,7 @@ Credentials are never returned.
 
 ## Instances (`/api/instances`)
 `InstanceOut {id,name,scan_config,created_at,updated_at}` - a local folder instance; `scan_config = {source:"folder", folder_path, packages_include?, packages_exclude?, analyze_code?, concurrency?}` (`concurrency`: whole number 1-16, default 4; 422 otherwise)
-- `GET /instances` -> InstanceOut[] · `POST /instances` (InstanceIn = `{name, scan_config}`; 422 if `folder_path` is missing, not absolute or not a directory) · `PUT /instances/{id}` · `DELETE /instances/{id}`
+- `GET /instances` -> InstanceOut[] · `POST /instances` (InstanceIn = `{name, scan_config}`; 422 if `folder_path` is missing, not absolute or not a directory; a leading `~` is expanded and the expanded path is stored) · `PUT /instances/{id}` (same rules) · `DELETE /instances/{id}` (409 while a scan of the instance is queued or running)
 - `POST /instances/{id}/test` -> `{ok:bool, steps:[{name,ok,detail}], error_category?:str}` (is the folder readable, how many packages)
 
 ## Packages / assets
@@ -68,14 +68,14 @@ Credentials are never returned.
 ## Scans (`/api/scans`) – batch 2
 `ScanOut {id,instance_id,kind:"full|incremental|package",status:"queued|running|succeeded|partial|failed|cancelled|interrupted",complete:bool,target_package,started_at,ended_at,duration_s,packages_scanned,assets_discovered,assets_updated,assets_unchanged,assets_removed,dependencies_discovered,unresolved_references,extraction_errors,api_errors,progress:{phase,packages_total,packages_done,current_package,in_progress?,activity?,concurrency?,timing?}|null}` (`timing`: seconds per phase + `files_opened`/`bytes_read`; optional)
 - `POST /scans {instance_id,kind,package?}` -> 202 ScanOut; 409 if a scan is queued/running for that instance; 404 unknown instance.
-- `GET /scans?instance_id=&limit=&offset=` -> Page[ScanOut] (newest first) · `GET /scans/{id}` · `POST /scans/{id}/cancel` (cooperative; 409 if finished) · `GET /scans/{id}/errors` -> Page[ScanErrorOut {id,package_name,asset_name,phase,category,message,created_at}]
+- `GET /scans?instance_id=&limit=&offset=` -> Page[ScanOut] (newest first) · `GET /scans/{id}` · `POST /scans/{id}/cancel` (cooperative; 409 if finished) · `GET /scans/{id}/errors` -> Page[ScanErrorOut {id,package_name,asset_name,phase,category,message,created_at}] (empty for scans older than the 20 most recent of the instance; the scan's counters remain)
 - Rules: only a scan with `complete=true` may set `removed_at`; failed/partial/cancelled scans never remove assets; unchanged checksum => skip refetch; at startup, scans left `running|queued` become `interrupted`.
 
 ## Export / settings / backup – batch 2
 - `GET /export/{packages|assets|dependencies|unresolved|scans}.{csv|json}?instance_id=` (streaming, attachment headers; CSV must neutralise formula injection: prefix cells starting with `= + - @` with `'`)
 - `POST /export/graph?format=json|graphml` body = GraphRequest -> file
 - `GET/PUT /settings` -> `{scheduled_scan:{enabled,interval_minutes,kind}, data_dir, ...}` (only whitelisted keys)
-- `POST /backup` -> `{file,size,created_at}` · `GET /backups` -> list · `POST /backup/restore {file}` stages restore applied at next startup (filename only, path-traversal safe)
+- `POST /backup` -> `{file,size,created_at}` · `GET /backups` -> list · `POST /backup/restore {file}` stages restore applied at next startup (filename only, path-traversal safe; 400 for an unknown schema revision) · `GET /backup/restore` -> `{staged}` · `DELETE /backup/restore` -> `{staged:false}` cancels a staged restore
 
 ## Release check – ticket pool (`/api/instances/{iid}/ticket-pool`)
 One pool of reference tickets (the tickets currently in a release) per instance, stored server-side, at most 200.
@@ -111,7 +111,12 @@ entries (blank/missing/invalid/longer than 200 chars -> `422`); unknown instance
   -> new package. No edges for `shared_*` and none inside one package (same-package dependencies are only listed).
 - `findings` capped at 5000 (highest severity first) -> `truncated: true`. Dependency rows are read in chunks of 500 ids.
 - `warnings` (exact texts): `"new ticket is part of the pool"`, `"the pool is empty"`, `"no assets carry <T>"`,
-  `"<n> unresolved references of the new ticket were not checked"` (unresolved rows whose source has the new ticket).
+  `"<n> unresolved references of the new ticket were not checked"` (unresolved rows whose source has the new ticket),
+  `"<n> unresolved or ambiguous references to the new ticket's entities were not checked"` (unresolved rows of other
+  sources that name one), `"not fully analysed, so calls may be missing: <n> entities of the new ticket, <m> of the
+  pool"` (extraction status not `ok`, or a references problem such as unanalysed Java; an entity on both sides counts
+  as new), `"<n> entities linked to the new ticket could not be read, so their tickets are unknown"` (the other end of a
+  dependency of the new ticket, neither new nor pool, with extraction status `error`; only with a non-empty pool).
   These cases still answer `200` with empty findings where applicable.
 
 ## Changes view – git (`/api/instances/{iid}/git/*`)
@@ -124,7 +129,9 @@ validation is `422` too). `detail` is always a plain string. Incomplete diffs (s
 inside the diff) answer `200` with `complete:false` and a warning.
 `GitWarning {code, message}` codes: `shallow`, `partial`, `no_commits`, `head_unreadable`, `folder_not_in_head`, `history_truncated`,
 `missing_objects`, `shallow_boundary`, `too_many_changes`, `too_many_entities`, `too_many_edges`, `range_not_linear`,
-`no_scan`, `scan_may_be_stale` (HEAD's committer time is after the last scan ended), and on status the error codes.
+`no_scan`, `scan_may_be_stale` (HEAD's committer time is after the last full or incremental scan ended, or there is no
+such scan; package and code-only scans do not count), and on status the error codes. `last_scan` is the newest finished
+scan of any kind.
 - `GET /status` -> `{is_repo, error:"not_folder_instance"|"not_a_repo"|"unsupported_repo"|null, message|null, prefix,
   head|null, branch|null, detached, shallow, partial, single_package|null, last_scan:{id,kind,status,ended_at}|null,
   warnings}`. Never an error for a missing repo: `is_repo:false` instead.

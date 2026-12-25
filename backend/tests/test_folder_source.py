@@ -299,3 +299,74 @@ async def test_real_node_ndf_shape_signature_document_refs(tmp_path):
     ]
     assert a.description and a.description.startswith("Documentation:") and "<link>" in a.description
     assert a.references_error is None and a.extraction_status == "ok"
+
+
+async def _scan_setup(tmp_path, folder: Path, **cfg):
+    engine = create_db_engine(tmp_path / "t.db")
+    run_migrations(engine)
+    sf = make_session_factory(engine)
+    with sf() as s, s.begin():
+        i = IntegrationServerInstance(name="F", host="local", port=1, username="-",
+                                      scan_config={"source": "folder", "folder_path": str(folder), **cfg})
+        s.add(i)
+        s.flush()
+        iid = i.id
+
+    class _App:
+        class state:  # noqa: N801
+            credential_store = None
+
+    mgr = ScanManager(sf, default_source_factory(_App()), backoff_s=0)
+
+    async def scan(kind="full"):
+        await mgr.wait(await mgr.start(iid, kind, None))
+        with sf() as s:
+            rows = list(s.scalars(select(Asset).where(Asset.instance_id == iid)))
+            deps = {(d.source_asset_id, d.target_asset_id, d.target_ref, d.relationship_type)
+                    for d in s.scalars(select(Dependency).where(Dependency.instance_id == iid))}
+        return {(a.qualified_name, a.asset_type): a for a in rows}, deps
+
+    return engine, scan
+
+
+@pytest.mark.parametrize("kind", ["full", "incremental"])
+async def test_unreadable_node_keeps_known_asset(packages, tmp_path, kind):
+    node = packages / "AcmeOrders/ns/acme/orders/processOrder/node.ndf"
+    good = node.read_bytes()
+    engine, scan = await _scan_setup(tmp_path, packages)
+    before, deps = await scan()
+    key = ("acme.orders:processOrder", "flow")
+    # never seen readable: stays an 'unknown' asset
+    assert before[("acme.orders:brokenNode", "unknown")].extraction_status == "error"
+
+    node.write_text("<Values><value name='x'>", encoding="utf-8")
+    after, deps_broken = await scan(kind)
+    assert ("acme.orders:processOrder", "unknown") not in after
+    a = after[key]
+    assert a.removed_at is None and a.extraction_status == "error" and a.extraction_error
+    assert (a.id, a.raw, a.checksum) == (before[key].id, before[key].raw, before[key].checksum)
+    assert deps_broken == deps
+
+    node.write_bytes(good)
+    restored, deps_restored = await scan(kind)
+    a = restored[key]
+    assert a.removed_at is None and a.extraction_status == "ok" and a.extraction_error is None
+    assert deps_restored == deps
+    engine.dispose()
+
+
+async def test_unreadable_node_keeps_code_analysis_edges(packages, tmp_path):
+    node = packages / "AcmeOrders/ns/acme/orders/adapterSvc/node.ndf"
+    w(node, """<Values version="2.0"><value name="svc_type">AdapterService</value>
+        <value name="target">acme.core.util:log</value></Values>""")
+    engine, scan = await _scan_setup(tmp_path, packages, analyze_code=True)
+
+    def edges_of_adapter(rows, deps):
+        aid = next(a.id for (qn, _), a in rows.items() if qn == "acme.orders:adapterSvc")
+        return {d for d in deps if d[0] == aid}
+
+    before = edges_of_adapter(*await scan())
+    assert before
+    node.write_text("<Values", encoding="utf-8")
+    assert edges_of_adapter(*await scan()) == before
+    engine.dispose()

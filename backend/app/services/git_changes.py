@@ -11,6 +11,7 @@ the older one), the two ends may come in any order and must both be on the curre
 """
 from __future__ import annotations
 
+import os
 from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any
@@ -21,6 +22,7 @@ from sqlalchemy.orm import Session
 from app.database.models import Dependency, IntegrationServerInstance, Scan
 from app.gitview import mapping as m
 from app.gitview import repo as gv
+from app.security import is_network_path
 
 MAX_ENTITIES = 2000  # changed entities returned (sorted by package, qualified name); more -> truncated
 MAX_ENTITY_EDGES = 10_000  # entity edges returned; more -> truncated
@@ -39,8 +41,8 @@ def folder_of(inst: IntegrationServerInstance) -> str | None:
     cfg = inst.scan_config or {}
     if cfg.get("source") != "folder":
         return None
-    folder = str(cfg.get("folder_path") or "").strip()
-    return folder or None
+    folder = os.path.expanduser(str(cfg.get("folder_path") or "").strip())  # as the scan does
+    return None if not folder or is_network_path(folder) else folder
 
 
 def _open(inst: IntegrationServerInstance) -> tuple[gv.GitRepository, str]:
@@ -54,14 +56,14 @@ def _warn(w: gv.GitWarning) -> dict[str, str]:
     return {"code": w.code, "message": w.message}
 
 
-def last_scan(s: Session, instance_id: str) -> dict[str, Any] | None:
-    """The newest finished scan whose data is in the database (succeeded or partial)."""
-    row = s.execute(
-        select(Scan.id, Scan.kind, Scan.status, Scan.ended_at)
-        .where(Scan.instance_id == instance_id, Scan.status.in_(("succeeded", "partial")),
-               Scan.ended_at.is_not(None))
-        .order_by(Scan.ended_at.desc()).limit(1)
-    ).first()
+def last_scan(s: Session, instance_id: str, kinds: tuple[str, ...] | None = None) -> dict[str, Any] | None:
+    """The newest finished scan whose data is in the database (succeeded/partial), optionally of ``kinds``."""
+    query = select(Scan.id, Scan.kind, Scan.status, Scan.ended_at).where(
+        Scan.instance_id == instance_id, Scan.status.in_(("succeeded", "partial")),
+        Scan.ended_at.is_not(None))
+    if kinds:
+        query = query.where(Scan.kind.in_(kinds))
+    row = s.execute(query.order_by(Scan.ended_at.desc()).limit(1)).first()
     if row is None:
         return None
     ended = row.ended_at if row.ended_at.tzinfo else row.ended_at.replace(tzinfo=UTC)
@@ -69,15 +71,19 @@ def last_scan(s: Session, instance_id: str) -> dict[str, Any] | None:
 
 
 def _scan_warnings(
-    gr: gv.GitRepository, head: str | None, scan: dict[str, Any] | None
+    s: Session, instance_id: str, gr: gv.GitRepository, head: str | None, scan: dict[str, Any] | None
 ) -> list[dict[str, str]]:
     if scan is None:
         return [{"code": "no_scan", "message": "The folder has not been scanned yet: entities are shown "
                  "without types and no dependencies are known."}]
     t = gr.commit_time(head) if head else None
-    if t is not None and datetime.fromtimestamp(t, UTC) > scan["ended_at"]:
-        return [{"code": "scan_may_be_stale", "message": "The newest commit is newer than the last scan: "
-                 "dependencies may be out of date. Scan again to refresh them."}]
+    if t is None:
+        return []
+    # Single-package and code-only scans leave other packages as they were, so they do not count here.
+    whole = last_scan(s, instance_id, ("full", "incremental"))
+    if whole is None or datetime.fromtimestamp(t, UTC) > whole["ended_at"]:
+        return [{"code": "scan_may_be_stale", "message": "No full or incremental scan has finished since the "
+                 "newest commit: dependencies may be out of date. Run one to refresh them."}]
     return []
 
 
@@ -97,7 +103,7 @@ def status(s: Session, inst: IntegrationServerInstance) -> dict[str, Any]:
         return {**base, "error": exc.code, "message": msg, "warnings": [{"code": exc.code, "message": msg}]}
     with gr:
         st = gr.status()
-        warnings = [_warn(w) for w in st.warnings] + _scan_warnings(gr, st.head, scan)
+        warnings = [_warn(w) for w in st.warnings] + _scan_warnings(s, inst.id, gr, st.head, scan)
     return {**base, "is_repo": True, "prefix": st.prefix, "head": st.head, "branch": st.branch,
             "detached": st.detached, "shallow": st.shallow, "partial": st.partial,
             "single_package": m.single_package_name(folder), "warnings": warnings}
@@ -200,7 +206,7 @@ def changes(s: Session, inst: IntegrationServerInstance, from_rev: str | None, t
         mc = m.resolve(mapped, m.load_scan_index(s, inst.id, mapped), single,
                        is_asset_file=is_asset_file, is_package=is_package)
         head = gr.status().head
-        warnings = [_warn(w) for w in mc.warnings] + warnings + _scan_warnings(gr, head, scan)
+        warnings = [_warn(w) for w in mc.warnings] + warnings + _scan_warnings(s, inst.id, gr, head, scan)
 
     all_entities = list(mc.entities)  # sorted by (package, qualified name)
     kept = all_entities[:MAX_ENTITIES]

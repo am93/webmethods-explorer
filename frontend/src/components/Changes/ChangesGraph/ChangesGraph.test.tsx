@@ -138,7 +138,7 @@ describe("ChangesGraph", () => {
     renderGraph(commit(S.c1));
     expect(await screen.findByText(/2 packages, 2 entities, 4 files changed/)).toBeInTheDocument();
     expect(screen.getByText(/Dependencies are taken from the last scan, not from the selected commit\./)).toBeInTheDocument();
-    expect(within(screen.getByRole("list", { name: "Warnings" })).getByText(/scan may be stale/)).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Warnings" })).getByText(/dependencies may be out of date/)).toBeInTheDocument();
 
     const order = await graphNode(/^Package OrderPkg, modified/);
     expect(order).toHaveAttribute("aria-expanded", "false");
