@@ -1,19 +1,22 @@
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Response
+from sqlalchemy import delete, exists
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import SessionDep, TestResult
 from app.api.schemas import InstanceIn, InstanceOut
 from app.database import repository as repo
-from app.database.models import IntegrationServerInstance
+from app.database.models import IntegrationServerInstance, Scan
 from app.scanner.folder_source import FolderInventorySource
 from app.scanner.inventory_source import SourceError
 from app.security import is_network_path
+from app.services.scan_service import ACTIVE_STATUSES
 
 log = logging.getLogger("wm_explorer.instances")
 router = APIRouter(prefix="/api/instances", tags=["instances"])
@@ -47,11 +50,14 @@ def _check_folder(body: InstanceIn) -> None:
     cfg = body.scan_config
     if cfg.get("source") == "folder":
         raw_path = str(cfg.get("folder_path") or "")
-        if is_network_path(raw_path):  # opening a UNC path makes Windows send the user's credentials hash
+        expanded = os.path.expanduser(raw_path)  # unlike Path.expanduser, leaves an unknown ~user alone
+        # after ~ (a home can be a share): opening a UNC path makes Windows send the user's credentials hash
+        if is_network_path(expanded):
             raise HTTPException(422, "Network (UNC) paths are not accepted: use a local or mapped drive")
-        path = Path(raw_path).expanduser()
+        path = Path(expanded)
         if not path.is_absolute() or not path.is_dir():
             raise HTTPException(422, f"Folder not found or not a directory (use an absolute path): {path}")
+        cfg["folder_path"] = expanded  # scans do not expand ~
 
 
 @router.get("", response_model=list[InstanceOut])
@@ -94,8 +100,12 @@ def update_instance(iid: str, body: InstanceIn, s: SessionDep):
 
 @router.delete("/{iid}", status_code=204)
 def delete_instance(iid: str, s: SessionDep):
-    inst = _require(s, iid)
-    s.delete(inst)
+    _require(s, iid)
+    active = exists().where(Scan.instance_id == iid, Scan.status.in_(ACTIVE_STATUSES))
+    # one statement, so a scan cannot start between the check and the delete; children cascade in the database
+    deleted = s.execute(delete(IntegrationServerInstance).where(IntegrationServerInstance.id == iid, ~active))
+    if not deleted.rowcount:
+        raise HTTPException(409, "A scan is queued or running: cancel it or wait for it to finish")
     s.commit()
     return Response(status_code=204)
 

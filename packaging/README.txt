@@ -55,8 +55,8 @@ Upgrading
 
 Linux note
 ----------
-The Linux build is produced on a recent Ubuntu runner and needs a glibc at least
-as new as that system's. It will not run on older distributions or on musl-based
+Releases are Windows only. A Linux build you make yourself needs a glibc at least
+as new as that of the machine that built it. It will not run on older distributions or on musl-based
 ones (e.g. Alpine). If it does not start, run it from source instead (see the
 project documentation).
 

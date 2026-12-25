@@ -100,7 +100,7 @@ PyInstaller one-folder; Vite `dist` bundled as `static/`; Alembic scripts bundle
 Persistent dirs (`config/ data/ logs/ backups/`) resolve next to the executable
 (or `WM_EXPLORER_HOME`), never `sys._MEIPASS`. Startup: resolve dirs → copy DB if outdated, migrate →
 pick free port from 8000 → bind 127.0.0.1 → open browser → serve; SIGINT/SIGTERM
-/Ctrl-C shut down uvicorn cleanly. Native runners only (windows-latest, ubuntu-latest);
+/Ctrl-C shut down uvicorn cleanly. Releases are built natively on windows-latest only;
 the release job smoke-tests the built binary (health endpoint, DB created, restart persistence, path with spaces).
 
 ## 7. Milestones

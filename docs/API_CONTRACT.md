@@ -13,7 +13,7 @@ Credentials are never returned.
 
 ## Instances (`/api/instances`)
 `InstanceOut {id,name,scan_config,created_at,updated_at}` - a local folder instance; `scan_config = {source:"folder", folder_path, packages_include?, packages_exclude?, analyze_code?, concurrency?}` (`concurrency`: whole number 1-16, default 4; 422 otherwise)
-- `GET /instances` -> InstanceOut[] · `POST /instances` (InstanceIn = `{name, scan_config}`; 422 if `folder_path` is missing, not absolute or not a directory) · `PUT /instances/{id}` · `DELETE /instances/{id}`
+- `GET /instances` -> InstanceOut[] · `POST /instances` (InstanceIn = `{name, scan_config}`; 422 if `folder_path` is missing, not absolute or not a directory; a leading `~` is expanded and the expanded path is stored) · `PUT /instances/{id}` (same rules) · `DELETE /instances/{id}` (409 while a scan of the instance is queued or running)
 - `POST /instances/{id}/test` -> `{ok:bool, steps:[{name,ok,detail}], error_category?:str}` (is the folder readable, how many packages)
 
 ## Packages / assets

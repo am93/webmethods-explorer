@@ -16,3 +16,4 @@ dist/
 frontend/.vitest/
 frontend/dist/
 node_modules/
+*.tsbuildinfo
