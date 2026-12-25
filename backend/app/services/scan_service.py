@@ -987,6 +987,10 @@ class ScanManager:
         try:
             await self._db(_write_scan, self.sf, run.scan_id, status="running", started_at=utcnow(),
                            progress=run.progress)  # fmt: skip
+            try:  # here, not after the final write: a finished scan must free its slot and cache at once
+                await self._db(_prune_scan_errors, self.sf, iid)
+            except Exception:  # noqa: BLE001 - housekeeping must not fail a scan
+                log.exception("could not prune old scan errors")
             run.heartbeat = asyncio.create_task(self._heartbeat(run))
             status = await self._execute(run)
         except asyncio.CancelledError:
@@ -1015,10 +1019,6 @@ class ScanManager:
             self._log_timing(run)
             await self._db(_write_final, self.sf, run, run.snapshot(), status=status, complete=complete,
                            ended_at=utcnow())
-            try:
-                await self._db(_prune_scan_errors, self.sf, iid)
-            except Exception:  # noqa: BLE001 - housekeeping must not fail a finished scan
-                log.exception("could not prune old scan errors")
         finally:
             self._runs.pop(iid, None)
             self._by_scan.pop(run.scan_id, None)

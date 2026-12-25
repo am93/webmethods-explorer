@@ -481,13 +481,18 @@ async def test_withdrawn_dependent_drops_its_edge(sf, fixdir):
     p = fixdir / "packages/AcmeOrders/assets.json"
     data = json.loads(p.read_text())
     po = next(a for a in data["assets"] if a["qualified_name"] == "acme.orders.flows:processOrder")
-    po["dependents"] = []
+    po["dependents"], po["checksum"] = [], "o-po-new"  # only processOrder changes; the trigger is not re-read
     p.write_text(json.dumps(data))
-    await run_scan(mgr, iid)
-    with sf() as s:
-        ids = {a.qualified_name: a.id for a in s.scalars(select(Asset))}
-        edge = (ids["acme.orders.triggers:orderTrigger"], ids["acme.orders.flows:processOrder"])
-        assert edge not in {(d.source_asset_id, d.target_asset_id) for d in s.scalars(select(Dependency))}
+
+    def has_edge():
+        with sf() as s:
+            ids = {a.qualified_name: a.id for a in s.scalars(select(Asset))}
+            edge = (ids["acme.orders.triggers:orderTrigger"], ids["acme.orders.flows:processOrder"])
+            return edge in {(d.source_asset_id, d.target_asset_id) for d in s.scalars(select(Dependency))}
+
+    assert has_edge()
+    await run_scan(mgr, iid, "incremental")
+    assert not has_edge()
 
 
 def test_refresh_reads_reported_by_once_not_per_chunk(sf):
