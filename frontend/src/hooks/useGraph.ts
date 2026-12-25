@@ -68,6 +68,11 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
   const selKey = selection.join("|");
   const replaceKey = JSON.stringify([instanceId, selKey, state.direction, state.depth, state.filters, state.related, resetTick]);
   const expandedKey = state.expandedPackages.join("|");
+  // An "Expand" answer for another instance or graph is dropped. `related` is left out: expandRelated changes it
+  // itself, and overlapping calls must both apply.
+  const graphKey = JSON.stringify([instanceId, selKey, state.direction, state.depth, state.filters, resetTick]);
+  const latestGraphKey = useRef(graphKey);
+  latestGraphKey.current = graphKey;
 
   // Primary lazy load: replaces the graph when the query changes or a scan finished, merges when only expansion changed.
   useEffect(() => {
@@ -162,6 +167,7 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
     const seeds = isPkg ? packageLookupSeeds(pkgName(node)) : node.asset_id ? [node.asset_id] : [];
     if (!seeds.length) return;
     const overrides: Partial<GraphRequest> = { level: isPkg ? "package" : "entity", seeds, direction, depth: 1 };
+    const stale = () => latestGraphKey.current !== graphKey;
     setLoading(true);
     try {
       // Asked again if a scan finished meanwhile: the answer would be pre-scan data.
@@ -170,21 +176,23 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
       do {
         tick = scanStore.tick(instanceId ?? "");
         response = await run(buildRequest(instanceId ?? "mock", [], state, overrides));
-      } while (tick !== scanStore.tick(instanceId ?? ""));
+      } while (!stale() && tick !== scanStore.tick(instanceId ?? ""));
+      if (stale()) return;
       for (const n of response.nodes) if (n.kind === "asset") hidden.current.delete(n.package);
       neighbors.current.set(`${node.id}|${direction}`, { nodeId: node.id, overrides });
       keepViewRef.current = false;
       dispatch({ type: "merge", response });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (!stale()) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      if (!stale()) setLoading(false);
     }
-  }, [instanceId, packageLookupSeeds, run, state]);
+  }, [instanceId, graphKey, packageLookupSeeds, run, state]);
 
   /** "Expand outgoing/incoming" on a package: show only the entities of its neighbours that relate to it. */
   const expandRelated = useCallback(async (node: GraphNode, direction: "outgoing" | "incoming") => {
     const anchor = pkgName(node);
+    const stale = () => latestGraphKey.current !== graphKey;
     setLoading(true);
     try {
       // Look the neighbours up first so packages that are not on the graph yet are found too. A ticket package is
@@ -192,15 +200,16 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
       const found = await run(buildRequest(instanceId ?? "mock", [], { ...state, related: [] }, {
         level: "package", seeds: packageLookupSeeds(anchor), direction, depth: 1,
       }));
+      if (stale()) return;
       const entries = relatedEntries([...Object.values(state.edges), ...found.edges], anchor, direction);
       if (!entries.length) setError(`No ${direction} dependencies of ${anchor} found.`);
       else dispatch({ type: "addRelated", entries, origin: anchor, menu: true });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (!stale()) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      if (!stale()) setLoading(false);
     }
-  }, [instanceId, packageLookupSeeds, run, state]);
+  }, [instanceId, graphKey, packageLookupSeeds, run, state]);
 
   const collapseRelated = useCallback((name: string, direction?: "outgoing" | "incoming") => {
     dispatch({

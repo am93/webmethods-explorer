@@ -45,16 +45,27 @@ export function pkgName(node: GraphNode): string {
 
 export function mergeGraph(state: GraphState, res: GraphResponse): GraphState {
   const nodes = { ...state.nodes };
-  for (const n of res.nodes) nodes[n.id] = { ...nodes[n.id], ...n };
+  // The backend limits each response, not the sum of them: nodes already shown stay, new ones stop at the limit.
+  let count = Object.keys(nodes).length;
+  const dropped = new Set<string>();
+  for (const n of res.nodes) {
+    if (!nodes[n.id]) {
+      if (count >= MAX_NODES) { dropped.add(n.id); continue; }
+      count++;
+    }
+    nodes[n.id] = { ...nodes[n.id], ...n };
+  }
   const edges = { ...state.edges };
-  for (const e of res.edges) edges[e.id] = e;
+  for (const e of res.edges) if (!dropped.has(e.source) && !dropped.has(e.target)) edges[e.id] = e;
   // Package nodes whose assets are shown must read as expanded.
   const exp = new Set(state.expandedPackages);
   for (const id of Object.keys(nodes)) {
     const n = nodes[id];
     if (n.kind === "package" && exp.has(pkgName(n)) && !n.expanded) nodes[id] = { ...n, expanded: true };
   }
-  return withRelatedOpen({ ...state, nodes, edges, truncated: res.truncated });
+  // At the limit an earlier cut still holds after a later small merge.
+  const truncated = res.truncated || dropped.size > 0 || (state.truncated && count >= MAX_NODES);
+  return withRelatedOpen({ ...state, nodes, edges, truncated });
 }
 
 /**
@@ -108,7 +119,7 @@ export function graphReducer(state: GraphState, a: GraphAction): GraphState {
     case "merge":
       return mergeGraph(state, a.response);
     case "replace":
-      return mergeGraph({ ...state, nodes: {}, edges: {} }, a.response);
+      return mergeGraph({ ...state, nodes: {}, edges: {}, truncated: false }, a.response);
     case "expandPackage":
       return state.expandedPackages.includes(a.name)
         ? state

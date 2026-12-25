@@ -52,7 +52,7 @@ export default function InstancesDialog({ startWithAdd, onClose }: { startWithAd
                   </div>
                   {confirmId === i.id && (
                     <div role="alertdialog" aria-label={`Confirm delete ${i.name}`} className="mt-2 rounded border border-red-500/40 bg-red-500/10 p-2 text-xs">
-                      <p className="mb-2 text-red-300">Delete "{i.name}"? Its inventory, dependencies and scan history are removed from this app. Your folder is not touched.</p>
+                      <p className="mb-2 text-red-300">Delete "{i.name}"? Its inventory, dependencies, scan history and release ticket pool are removed from this app. You entered the pool by hand and a rescan cannot rebuild it. Your folder is not touched.</p>
                       {del.error && <p role="alert" className="mb-2 text-red-400">{(del.error as Error).message}</p>}
                       <div className="flex gap-2">
                         <button className={btn} onClick={() => setConfirmId(null)}>Keep</button>
