@@ -270,6 +270,19 @@ describe("late Expand responses and the node limit", () => {
     expect(h.result.current.state.related.map((r) => r.package)).toEqual(["Lib", "User"]);
   });
 
+  test("a neighbour expansion answered after a related expansion replaced the graph is dropped", async () => {
+    const held = stub();
+    const h = await setup();
+    let done!: Promise<void>;
+    act(() => { done = h.result.current.expandNeighbors(acme, "outgoing"); });
+    let rel!: Promise<void>;
+    act(() => { rel = h.result.current.expandRelated(acme, "incoming"); });
+    await act(async () => { held[1].resolve(reply([], [pe("User", "Acme")])); await rel; });
+    await waitFor(() => expect(h.result.current.loading).toBe(false));
+    await act(async () => { held[0].resolve(reply([pkg("Stale")])); await done; });
+    expect(h.result.current.state.nodes["pkg:Stale"]).toBeUndefined();
+  });
+
   test("a scan replay respects the node limit", async () => {
     const primary = () => [pkg("Acme"), ...Array.from({ length: 298 }, (_, i) => pkg(`P${i}`))];
     const held = stub(primary);

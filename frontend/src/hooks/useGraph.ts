@@ -68,11 +68,11 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
   const selKey = selection.join("|");
   const replaceKey = JSON.stringify([instanceId, selKey, state.direction, state.depth, state.filters, state.related, resetTick]);
   const expandedKey = state.expandedPackages.join("|");
-  // An "Expand" answer for another instance or graph is dropped. `related` is left out: expandRelated changes it
-  // itself, and overlapping calls must both apply.
+  // An "Expand" answer for another instance or graph is dropped. expandNeighbors compares replaceKey; expandRelated
+  // leaves `related` out: it changes it itself, and overlapping calls must both apply.
   const graphKey = JSON.stringify([instanceId, selKey, state.direction, state.depth, state.filters, resetTick]);
-  const latestGraphKey = useRef(graphKey);
-  latestGraphKey.current = graphKey;
+  const latest = useRef({ graphKey, replaceKey });
+  latest.current = { graphKey, replaceKey };
 
   // Primary lazy load: replaces the graph when the query changes or a scan finished, merges when only expansion changed.
   useEffect(() => {
@@ -167,7 +167,7 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
     const seeds = isPkg ? packageLookupSeeds(pkgName(node)) : node.asset_id ? [node.asset_id] : [];
     if (!seeds.length) return;
     const overrides: Partial<GraphRequest> = { level: isPkg ? "package" : "entity", seeds, direction, depth: 1 };
-    const stale = () => latestGraphKey.current !== graphKey;
+    const stale = () => latest.current.replaceKey !== replaceKey;
     setLoading(true);
     try {
       // Asked again if a scan finished meanwhile: the answer would be pre-scan data.
@@ -187,12 +187,12 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
     } finally {
       if (!stale()) setLoading(false);
     }
-  }, [instanceId, graphKey, packageLookupSeeds, run, state]);
+  }, [instanceId, packageLookupSeeds, replaceKey, run, state]);
 
   /** "Expand outgoing/incoming" on a package: show only the entities of its neighbours that relate to it. */
   const expandRelated = useCallback(async (node: GraphNode, direction: "outgoing" | "incoming") => {
     const anchor = pkgName(node);
-    const stale = () => latestGraphKey.current !== graphKey;
+    const stale = () => latest.current.graphKey !== graphKey;
     setLoading(true);
     try {
       // Look the neighbours up first so packages that are not on the graph yet are found too. A ticket package is

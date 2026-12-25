@@ -45,3 +45,12 @@ test("choosing an item returns focus to the node; a mouse-opened menu takes focu
   expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   expect(el).toHaveFocus();
 });
+
+test("Escape closes the menu when focus has left it", async () => {
+  const el = await show();
+  fireEvent.contextMenu(el);
+  (document.activeElement as HTMLElement).blur();
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  expect(el).toHaveFocus();
+});

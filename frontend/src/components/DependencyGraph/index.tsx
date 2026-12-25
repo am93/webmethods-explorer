@@ -38,7 +38,18 @@ function Inner({ selection, onSelectNode, instanceId, mock, extraReferences }: D
   const [selectedEdge, setSelectedEdge] = useState<string | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
   const menuRef = useRef<HTMLUListElement>(null);
-  useEffect(() => { menuRef.current?.querySelector("button")?.focus(); }, [menu]);
+  useEffect(() => {
+    if (!menu) return;
+    menuRef.current?.querySelector("button")?.focus();
+    // On window: Escape also works after focus left the menu (canvas drag, toolbar).
+    const esc = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      menu.opener?.focus();
+      setMenu(null);
+    };
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [menu]);
   const closeMenu = () => { menu?.opener?.focus(); setMenu(null); };
   const openMenu = (node: GraphNode, x: number, y: number, target: EventTarget) =>
     setMenu({ node, x, y, opener: (target as Element).closest<HTMLElement>(".react-flow__node") });
@@ -53,7 +64,7 @@ function Inner({ selection, onSelectNode, instanceId, mock, extraReferences }: D
     openMenu(node, r.left + 8, r.top + 8, el);
   };
   const onMenuKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Escape" || e.key === "Tab") {
+    if (e.key === "Tab") {
       e.preventDefault();
       return closeMenu();
     }
