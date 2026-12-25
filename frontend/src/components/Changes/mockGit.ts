@@ -88,7 +88,7 @@ const DEPS: [string, string, string][] = [
 
 const LAST_SCAN: ScanRef = { id: "scan-mock-1", kind: "full", status: "succeeded", ended_at: "2026-12-18T10:00:00+00:00" };
 const LIMITS = { max_entities: 2000, max_entity_edges: 10000, max_paths: 20, max_outside_sample: 50, max_changed_files: 20000 };
-const STALE: GitWarning = { code: "scan_may_be_stale", message: "HEAD was committed after the last scan ended; the scan may be stale." };
+const STALE: GitWarning = { code: "scan_may_be_stale", message: "No full or incremental scan has finished since the newest commit: dependencies may be out of date. Run one to refresh them." };
 
 const notFound = (rev: string) => new ApiError(422, `Unknown revision: ${rev}`);
 function indexOf(rev: string): number {

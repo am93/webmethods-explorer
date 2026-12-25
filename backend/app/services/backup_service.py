@@ -164,7 +164,7 @@ def cancel_pending_restore(paths: AppPaths) -> None:
     (paths.data / PENDING_NAME).unlink(missing_ok=True)
 
 
-def _move_aside(db: Path) -> None:
+def _move_aside(db: Path) -> Path:
     """Rename a damaged database and its companions, so that nothing of it is lost."""
     aside = db.with_name(f"damaged-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S-%f')}.db")
     moved: list[tuple[Path, Path]] = []
@@ -180,6 +180,7 @@ def _move_aside(db: Path) -> None:
             os.replace(dst, src)
         raise
     log.warning("The current database is damaged; moved aside as %s", aside.name)
+    return aside
 
 
 def apply_pending_restore(paths: AppPaths) -> bool:
@@ -194,6 +195,7 @@ def apply_pending_restore(paths: AppPaths) -> bool:
         pending.unlink(missing_ok=True)
         return False
     db = paths.database_file
+    aside: Path | None = None
     try:
         if db.exists():
             paths.backups.mkdir(parents=True, exist_ok=True)
@@ -211,12 +213,17 @@ def apply_pending_restore(paths: AppPaths) -> bool:
                 # Only damage (SQLITE_CORRUPT, SQLITE_NOTADB). A full disk or a lock keeps the database.
                 if getattr(exc, "sqlite_errorcode", 0) & 0xFF not in (11, 26):
                     raise
-                _move_aside(db)
-        for suffix in ("", "-wal", "-shm"):
+                aside = _move_aside(db)
+        # Not the database itself: os.replace overwrites it, and leaves it alone when it fails.
+        for suffix in ("-wal", "-shm"):
             Path(str(db) + suffix).unlink(missing_ok=True)
         os.replace(pending, db)
     except Exception:
-        log.exception("Applying staged restore failed; keeping current database")
+        if aside is None:
+            log.exception("Applying staged restore failed; keeping current database")
+        else:
+            log.exception("Applying staged restore failed; the damaged database was moved aside as %s, "
+                          "so the app starts with a new one until the restore succeeds", aside.name)
         return False
     log.info("Restored database from staged backup")
     return True

@@ -539,3 +539,20 @@ def test_warns_about_unresolved_references_to_the_new_ticket(client):
     assert body["warnings"] == [
         "1 unresolved references of the new ticket were not checked",
         "2 unresolved or ambiguous references to the new ticket's entities were not checked"]
+
+
+@pytest.mark.parametrize("outgoing", [True, False])
+def test_unreadable_other_end_is_a_warning_not_a_green_result(client, outgoing):
+    iid = _instance(client)
+    sd = Seed(client, iid)
+    sd.asset("n1", "NA", ["NEW-1"])
+    sd.asset("p1", "PB", ["REL-1"])
+    sd.asset("broken", "PD", status="error")  # e.g. moved here and its node.ndf is unreadable: no tickets known
+    sd.asset("partial", "PD", status="partial")  # only "error" loses tickets
+    for other in ("broken", "partial"):
+        sd.dep("n1", other) if outgoing else sd.dep(other, "n1")
+    sd.done()
+    _pool(client, iid, ["REL-1"])
+    body = _check(client, iid, "NEW-1")
+    assert body["findings"] == []
+    assert body["warnings"] == ["1 entities linked to the new ticket could not be read, so their tickets are unknown"]

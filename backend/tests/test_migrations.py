@@ -162,3 +162,13 @@ def test_leftover_temp_copies_are_removed(engine, paths):
     run_migrations(engine, paths)
     assert not leftover.exists()
     assert other.exists()
+
+
+def test_failed_trigger_heal_does_not_stop_startup(paths, engine, monkeypatch):
+    def broken(_conn):
+        raise sqlite3.OperationalError("database disk image is malformed")
+
+    monkeypatch.setattr("app.database.database._ensure_search_triggers", broken)
+    run_migrations(engine, paths)
+    with engine.connect() as c:
+        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar()

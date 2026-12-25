@@ -30,6 +30,7 @@ import fnmatch
 import hashlib
 import inspect
 import logging
+import os
 import threading
 import time
 from collections.abc import Awaitable, Callable
@@ -68,6 +69,7 @@ from app.scanner.inventory_source import (
     SourceError,
 )
 from app.scanner.package_scanner import fetch_package
+from app.security import is_network_path
 from app.services.cache_service import TTLCache
 from app.services.scan_config import parse_concurrency
 
@@ -114,6 +116,9 @@ def default_source_factory(app: FastAPI) -> SourceFactory:
             folder = str(cfg.get("folder_path") or "").strip()
             if not folder:
                 raise SourceError("scan_config.folder_path is required for source=folder", retryable=False)
+            folder = os.path.expanduser(folder)  # instances saved before ~ was expanded on save
+            if is_network_path(folder):
+                raise SourceError("Network (UNC) paths are not accepted: use a local or mapped drive", retryable=False)
             return FolderInventorySource(Path(folder), analyze_code=bool(cfg.get("analyze_code")))
         raise SourceError(
             "this instance is not a local-folder instance (scan_config.source must be 'folder')", retryable=False

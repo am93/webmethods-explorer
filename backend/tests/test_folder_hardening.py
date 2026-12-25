@@ -795,3 +795,16 @@ def test_java_tokeniser_is_linear_on_pathological_files():
         java_members(b)
         find_name_positions(b, {"a:b"})
     assert time.time() - t < 20
+
+
+def test_factory_expands_home_in_a_stored_folder_path(tmp_path, monkeypatch):
+    for var in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(var, str(tmp_path))
+    mkpkg(tmp_path / "P", "pkg", {"p.q:svc": []})
+    build = default_source_factory(_App())
+    source = build(IntegrationServerInstance(scan_config={"source": "folder", "folder_path": "~/P"}))
+    assert source.root == tmp_path / "P"
+    for var in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(var, "//attacker/share")
+    with pytest.raises(SourceError, match="UNC"):
+        build(IntegrationServerInstance(scan_config={"source": "folder", "folder_path": "~/P"}))

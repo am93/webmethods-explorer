@@ -18,36 +18,42 @@ export const scanKeys = {
   errors: (id: string, offset: number) => ["scans", "errors", id, offset] as const,
 };
 
-export const useScans = (iid: string | null, opts: { limit?: number; offset?: number; pollMs?: number } = {}) => {
-  const { limit = 25, offset = 0, pollMs } = opts;
+export const useScans = (
+  iid: string | null,
+  opts: { limit?: number; offset?: number; pollMs?: number; idleMs?: number } = {},
+) => {
+  const { limit = 25, offset = 0, pollMs, idleMs = false } = opts;
   return useQuery({
     queryKey: scanKeys.list(iid, limit, offset),
     queryFn: () => scansApi.list(iid, limit, offset),
     enabled: !!iid,
     refetchInterval: pollMs
-      ? (q) => (q.state.data?.items?.some(isActive) ? pollMs : false)
+      ? (q) => (q.state.data?.items?.some(isActive) ? pollMs : idleMs)
       : false,
   });
 };
 
 /** After a scan ends, inventory views must refetch (packages, tree, search, ..., the Changes view: its entities,
- * edges and "last scan" come from the scan, the release check, and the dependency graph). */
-export function useInvalidateOnFinish(scan: ScanOut | undefined) {
+ * edges and "last scan" come from the scan, the release check, and the dependency graph).
+ * `latestOf`: set (to the instance id, once loaded) when `scan` is that instance's latest one, so that a new id which is
+ * already finished counts too: that scan started and ended between two polls (scheduled, or another tab). */
+export function useInvalidateOnFinish(scan: ScanOut | undefined, latestOf?: string) {
   const qc = useQueryClient();
-  const prev = useRef<{ id: string; active: boolean } | null>(null);
+  const prev = useRef<Record<string, { id: string; active: boolean }>>({});
   useEffect(() => {
-    if (!scan) return;
+    if (!scan && !latestOf) return;
+    const iid = scan?.instance_id ?? latestOf ?? "";
     const active = isActive(scan);
-    const was = prev.current;
-    prev.current = { id: scan.id, active };
-    if (was && was.id === scan.id && was.active && !active) {
+    const was = prev.current[iid];
+    prev.current[iid] = { id: scan?.id ?? "", active };
+    if (scan && !active && was && (was.id === scan.id ? was.active : latestOf)) {
       void qc.invalidateQueries({ queryKey: ["inv"] });
       void qc.invalidateQueries({ queryKey: scanKeys.all });
       void qc.invalidateQueries({ queryKey: ["git"] });
       void qc.invalidateQueries({ queryKey: ["release"] });
       scanStore.finished(scan.instance_id);
     }
-  }, [scan, qc]);
+  }, [scan, latestOf, qc]);
 }
 
 export function useScan(id: string | null) {

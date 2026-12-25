@@ -248,6 +248,13 @@ def release_check(s: Session, instance_id: str, ticket: str) -> dict:
     # Other ends: every one is loaded (alive only); the classification below decides which matter.
     others = {x for src, tgt, _ in rows for x in (src, tgt) if x not in info}
     info.update(_alive_assets(s, instance_id, others))
+    # An unreadable entity has no tickets (e.g. it moved and its node.ndf is broken): it may be a pool entity.
+    unreadable = sum(s.scalar(select(func.count()).select_from(Asset).where(
+        Asset.id.in_(part), Asset.instance_id == instance_id, Asset.removed_at.is_(None),
+        Asset.extraction_status == "error")) for part in _chunks(sorted(others)))
+    if unreadable:
+        warnings.append(
+            f"{unreadable} entities linked to the new ticket could not be read, so their tickets are unknown")
 
     # Classify each resolved row; one finding per unordered entity pair, strongest kind wins.
     best: dict[frozenset[str], tuple[int, str, str, str, str]] = {}  # pair -> (rank, kind, new, other, rel)

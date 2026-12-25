@@ -65,7 +65,7 @@ def test_csp_allows_only_the_hashed_inline_script(paths, tmp_path):
 
 
 def test_unc_and_network_paths_are_refused(client, tmp_path):
-    for p in ("\\\\attacker\\share", "//attacker/share", "\\\\?\\C:\\x"):
+    for p in ("\\\\attacker\\share", "//attacker/share", "\\\\?\\C:\\x", "\\/attacker/share", "/\\attacker\\share"):
         assert is_network_path(p)
         r = client.post("/api/instances", json={"name": "n", "scan_config": {"source": "folder", "folder_path": p}})
         assert r.status_code == 422 and "UNC" in r.json()["detail"]

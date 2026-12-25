@@ -75,8 +75,10 @@ existing database in place. Before doing so the app copies the database to
 `backups/pre-migration-<old revision>-<time>.db` (listed with the other backups; the newest 3 are kept, plus the
 first copy taken at the revision being upgraded). If the copy cannot be written, the app does not migrate and
 does not start. Missing search triggers (left by an interrupted upgrade) are recreated at startup.
-To recover by hand, stop the app, copy the `pre-migration-*.db` file over `data/webmethods_explorer.db` and delete
-the database's `-wal` and `-shm` files.
+To recover by hand, stop the app, copy a `pre-migration-*.db` file over `data/webmethods_explorer.db` and delete
+the database's `-wal` and `-shm` files. Use the first copy taken during this upgrade attempt (the time is in the
+name): a start after a failed migration copies the database again, by then possibly half-migrated, and an older copy
+belongs to an earlier upgrade.
 
 1. Quit the app. 2. Back up `data/` and `config/` (copy the folder). 3. Extract the new zip over the old folder, or
 copy `config/ data/ logs/ backups/` into the new folder. Overwriting replaces the executable and `_internal/`

@@ -223,3 +223,28 @@ def test_safety_copy_includes_rows_still_in_the_wal(client, paths, keep_shm):
     copy = sqlite3.connect(pre[0])
     assert copy.execute("select count(*) from only_in_wal").fetchone() == (0,)
     copy.close()
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_failed_replace_never_removes_the_live_database(client, paths, monkeypatch, caplog, damaged):
+    stage_and_stop(client, paths)
+    if damaged:
+        damage(paths)
+    before = paths.database_file.read_bytes()
+    real = os.replace
+
+    def replace(src, dst):
+        if str(src) == str(paths.data / svc.PENDING_NAME):
+            raise PermissionError("locked")
+        real(src, dst)
+
+    monkeypatch.setattr(svc.os, "replace", replace)
+    assert svc.apply_pending_restore(paths) is False
+    assert (paths.data / svc.PENDING_NAME).is_file()
+    if damaged:
+        aside = next(p for p in paths.data.glob("damaged-*.db"))
+        assert aside.read_bytes() == before
+        assert aside.name in caplog.text and "keeping current database" not in caplog.text
+    else:
+        assert paths.database_file.read_bytes() == before
+        assert "keeping current database" in caplog.text

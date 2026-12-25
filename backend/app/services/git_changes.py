@@ -11,6 +11,7 @@ the older one), the two ends may come in any order and must both be on the curre
 """
 from __future__ import annotations
 
+import os
 from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any
@@ -21,6 +22,7 @@ from sqlalchemy.orm import Session
 from app.database.models import Dependency, IntegrationServerInstance, Scan
 from app.gitview import mapping as m
 from app.gitview import repo as gv
+from app.security import is_network_path
 
 MAX_ENTITIES = 2000  # changed entities returned (sorted by package, qualified name); more -> truncated
 MAX_ENTITY_EDGES = 10_000  # entity edges returned; more -> truncated
@@ -39,8 +41,8 @@ def folder_of(inst: IntegrationServerInstance) -> str | None:
     cfg = inst.scan_config or {}
     if cfg.get("source") != "folder":
         return None
-    folder = str(cfg.get("folder_path") or "").strip()
-    return folder or None
+    folder = os.path.expanduser(str(cfg.get("folder_path") or "").strip())  # as the scan does
+    return None if not folder or is_network_path(folder) else folder
 
 
 def _open(inst: IntegrationServerInstance) -> tuple[gv.GitRepository, str]:

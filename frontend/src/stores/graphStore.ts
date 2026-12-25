@@ -63,7 +63,7 @@ export function mergeGraph(state: GraphState, res: GraphResponse): GraphState {
     const n = nodes[id];
     if (n.kind === "package" && exp.has(pkgName(n)) && !n.expanded) nodes[id] = { ...n, expanded: true };
   }
-  // A later merge cannot bring back what was cut, so the warning holds until a replace.
+  // A later merge may bring back some of what was cut, but not knowably all of it: the warning holds until a replace.
   const truncated = state.truncated || res.truncated || dropped.size > 0;
   return withRelatedOpen({ ...state, nodes, edges, truncated });
 }

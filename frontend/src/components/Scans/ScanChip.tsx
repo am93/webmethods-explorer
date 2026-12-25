@@ -5,9 +5,9 @@ import { ScanStatusBadge } from "./ScanStatusBadge";
 
 /** Compact per-instance scan status + entry point to the scans panel. */
 export default function ScanChip({ instanceId }: { instanceId: string }) {
-  const q = useScans(instanceId, { limit: 1, pollMs: 3000 });
+  const q = useScans(instanceId, { limit: 1, pollMs: 3000, idleMs: 30_000 });
   const latest = q.data?.items?.[0];
-  useInvalidateOnFinish(latest);
+  useInvalidateOnFinish(latest, q.data ? instanceId : undefined);
   return (
     <div className="flex items-center gap-1.5 text-[11px] text-muted">
       {latest ? <ScanStatusBadge status={latest.status} /> : <span>Never scanned</span>}

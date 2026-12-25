@@ -1,6 +1,7 @@
 """Engine/session factory and programmatic Alembic migration."""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from alembic import command
@@ -38,6 +39,8 @@ def create_db_engine(db_file: Path) -> Engine:
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:
     return sessionmaker(engine, expire_on_commit=False)
 
+
+log = logging.getLogger(__name__)
 
 # Same columns and trigger bodies as migration 0002.
 _FTS_COLS = "name, qualified_name, description, package_name"
@@ -93,7 +96,11 @@ def run_migrations(engine: Engine, paths: AppPaths | None = None) -> None:
     with engine.begin() as conn:
         cfg.attributes["connection"] = conn
         command.upgrade(cfg, "head")
-        _ensure_search_triggers(conn)
+    try:
+        with engine.begin() as conn:
+            _ensure_search_triggers(conn)
+    except Exception:  # search is stale until a later start heals it; the rest of the app works
+        log.exception("Could not recreate the search triggers")
 
 
 def database_status(engine: Engine) -> dict[str, object]:
