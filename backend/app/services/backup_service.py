@@ -68,8 +68,12 @@ def create_pre_migration_backup(paths: AppPaths, revision: str) -> None:
     first = min(paths.backups.glob(f"pre-migration-{revision}-*.db"))
     others = sorted((p for p in paths.backups.glob("pre-migration-*.db") if p != first),
                     key=lambda p: p.stat().st_mtime_ns)
-    for p in others[:-PRE_MIGRATION_KEEP]:
-        p.unlink(missing_ok=True)
+    # .tmp: left behind by a copy that was killed midway.
+    for p in [*others[:-PRE_MIGRATION_KEEP], *paths.backups.glob("pre-migration-*.db.tmp")]:
+        try:
+            p.unlink(missing_ok=True)
+        except OSError as exc:  # e.g. held open on Windows: the new copy exists, so carry on
+            log.warning("Could not remove old copy %s: %s", p.name, exc)
 
 
 def _sqlite_copy(src_path: Path, dest: Path) -> None:

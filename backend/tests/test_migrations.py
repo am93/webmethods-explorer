@@ -1,5 +1,6 @@
 """Pre-migration copies and self-healing search triggers (run at every startup)."""
 import sqlite3
+from pathlib import Path
 
 import pytest
 from alembic import command
@@ -128,3 +129,36 @@ def test_startup_takes_the_copy(client, paths):
     with TestClient(create_app(paths)):
         pass
     assert len(_copies(paths)) == 1
+
+
+def test_failed_prune_does_not_block_the_upgrade(engine, paths, monkeypatch, caplog):
+    run_migrations(engine)
+    _set_revision(engine, "0006")
+    paths.backups.mkdir(parents=True, exist_ok=True)
+    for i in range(5):
+        (paths.backups / f"pre-migration-0005-{i}.db").touch()
+
+    real_unlink = Path.unlink
+
+    def locked(self, *a, **k):
+        if self.name.startswith("pre-migration-0005-"):
+            raise PermissionError("in use")
+        real_unlink(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    monkeypatch.setattr(command, "upgrade", lambda *_a, **_k: None)
+    run_migrations(engine, paths)
+    assert "Could not remove old copy" in caplog.text
+
+
+def test_leftover_temp_copies_are_removed(engine, paths):
+    run_migrations(engine)
+    _set_revision(engine, "0006")
+    paths.backups.mkdir(parents=True, exist_ok=True)
+    leftover = paths.backups / "pre-migration-0006-killed.db.tmp"
+    other = paths.backups / "backup-x.db.tmp"
+    leftover.touch()
+    other.touch()
+    run_migrations(engine, paths)
+    assert not leftover.exists()
+    assert other.exists()
