@@ -202,3 +202,24 @@ def test_safety_copy_failure_without_damage_keeps_the_database(client, paths, mo
     assert svc.apply_pending_restore(paths) is False
     assert paths.database_file.read_bytes() == before
     assert (paths.data / svc.PENDING_NAME).is_file() and not list(paths.data.glob("damaged-*"))
+
+
+@pytest.mark.parametrize("keep_shm", [True, False])
+def test_safety_copy_includes_rows_still_in_the_wal(client, paths, keep_shm):
+    stage_and_stop(client, paths)
+    db = str(paths.database_file)
+    conn = sqlite3.connect(db)
+    conn.execute("pragma wal_autocheckpoint=0")
+    conn.execute("create table only_in_wal(x)")
+    conn.commit()
+    crashed = {s: Path(db + s).read_bytes() for s in ("", "-wal", "-shm")}
+    conn.close()
+    if not keep_shm:
+        del crashed["-shm"]
+    for suffix, data in crashed.items():
+        Path(db + suffix).write_bytes(data)
+    assert svc.apply_pending_restore(paths) is True
+    pre = list(paths.backups.glob("pre-restore-*.db"))
+    copy = sqlite3.connect(pre[0])
+    assert copy.execute("select count(*) from only_in_wal").fetchone() == (0,)
+    copy.close()
