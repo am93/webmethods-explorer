@@ -80,10 +80,10 @@ function Inner({ selection, onSelectNode, instanceId, mock, extraReferences }: D
   // Fit AFTER React Flow has measured the nodes (fitting earlier frames stale/unsized nodes).
   const initialized = useNodesInitialized();
   useEffect(() => {
-    if (!initialized) return;
+    if (!initialized || g.keepViewRef.current) return;
     const id = requestAnimationFrame(() => { rf.fitView({ duration: 200, padding: 0.15 }).catch(() => {}); });
     return () => cancelAnimationFrame(id);
-  }, [g.positions, initialized, rf]);
+  }, [g.positions, initialized, rf, g.keepViewRef]);
 
   const onNodesChange: OnNodesChange<FlowNode> = useCallback((changes) => {
     for (const c of changes) {

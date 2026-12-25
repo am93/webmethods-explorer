@@ -4,6 +4,7 @@ import type { GraphDirection, GraphFilters, GraphNode, GraphRequest, GraphRespon
 import {
   EXPAND_ALL_LIMIT, buildRequest, graphReducer, initialGraphState, pkgName, relatedEntries, relatedEntriesForToggle,
 } from "../stores/graphStore";
+import { useScanTick } from "../stores/scanStore";
 import { mockGraph } from "../components/DependencyGraph/mock";
 import { withStructuralEdges } from "../components/DependencyGraph/structure";
 import { layoutGraph, type LayoutDirection, type Size } from "../components/DependencyGraph/layout";
@@ -39,6 +40,12 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
   // aborted replace request is retried as a replace (not downgraded to a merge by the next request).
   const appliedReplaceKey = useRef<string | null>(null);
   const ready = useMock || !!instanceId;
+  const scanTick = useScanTick(instanceId);
+  const appliedScanTick = useRef(scanTick);
+  // Neighbour expansions are only merged into the graph (not part of the primary request): replayed after a scan.
+  const neighbors = useRef(new Map<string, { nodeId: string; overrides: Partial<GraphRequest> }>());
+  // True while the last change came from a scan refetch: the view must then not be re-fitted.
+  const keepViewRef = useRef(false);
 
   const run = useCallback(
     async (req: GraphRequest, signal?: AbortSignal): Promise<GraphResponse> =>
@@ -50,24 +57,41 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
   const replaceKey = JSON.stringify([instanceId, selKey, state.direction, state.depth, state.filters, state.related, resetTick]);
   const expandedKey = state.expandedPackages.join("|");
 
-  // Primary lazy load: replaces the graph when the query changes, merges when only expansion changed.
+  // Primary lazy load: replaces the graph when the query changes or a scan finished, merges when only expansion changed.
   useEffect(() => {
     if (!ready) return;
     const ctrl = new AbortController();
     const replace = appliedReplaceKey.current !== replaceKey;
+    const refresh = appliedScanTick.current !== scanTick;
     const req = buildRequest(instanceId ?? "mock", selKey ? selKey.split("|") : [], state);
+    // shortcut: an expansion whose seed node was collapsed away is not replayed, so its neighbours drop on refresh.
+    const again = refresh && !replace
+      ? [...neighbors.current.values()].filter((n) => state.nodes[n.nodeId])
+        .map((n) => buildRequest(instanceId ?? "mock", [], state, n.overrides))
+      : [];
     setLoading(true);
     setError(null);
-    run(req, ctrl.signal)
-      .then((response) => {
+    Promise.all([req, ...again].map((r) => run(r, ctrl.signal)))
+      .then((responses) => {
         if (ctrl.signal.aborted) return;
-        if (replace) appliedReplaceKey.current = replaceKey;
-        dispatch({ type: replace ? "replace" : "merge", response });
+        if (replace) {
+          appliedReplaceKey.current = replaceKey;
+          neighbors.current.clear();
+        }
+        appliedScanTick.current = scanTick;
+        keepViewRef.current = refresh && !replace;
+        const response = {
+          ...responses[0],
+          nodes: responses.flatMap((r) => r.nodes),
+          edges: responses.flatMap((r) => r.edges),
+          truncated: responses.some((r) => r.truncated),
+        };
+        dispatch({ type: replace || refresh ? "replace" : "merge", response });
       })
       .catch((e: unknown) => { if (!ctrl.signal.aborted) setError(e instanceof Error ? e.message : String(e)); })
       .finally(() => { if (!ctrl.signal.aborted) setLoading(false); });
     return () => ctrl.abort();
-  }, [ready, replaceKey, expandedKey, run]);
+  }, [ready, replaceKey, expandedKey, scanTick, run]);
 
   const nodes = useMemo(() => Object.values(state.nodes), [state.nodes]);
   const edges = useMemo(() => withStructuralEdges(nodes, Object.values(state.edges), state.related), [nodes, state.edges, state.related]);
@@ -109,12 +133,13 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
     const isPkg = node.kind === "package";
     const seeds = isPkg ? packageLookupSeeds(pkgName(node)) : node.asset_id ? [node.asset_id] : [];
     if (!seeds.length) return;
-    const req = buildRequest(instanceId ?? "mock", [], state, {
-      level: isPkg ? "package" : "entity", seeds, direction, depth: 1,
-    });
+    const overrides: Partial<GraphRequest> = { level: isPkg ? "package" : "entity", seeds, direction, depth: 1 };
     setLoading(true);
     try {
-      dispatch({ type: "merge", response: await run(req) });
+      const response = await run(buildRequest(instanceId ?? "mock", [], state, overrides));
+      neighbors.current.set(`${node.id}|${direction}`, { nodeId: node.id, overrides });
+      keepViewRef.current = false;
+      dispatch({ type: "merge", response });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -160,12 +185,12 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
   return {
     sizesRef,
     references, referenceAssets, expandRelated, collapseRelated, toggleRelated,
-    state, nodes, edges, positions, loading, error, ready, layoutDir,
+    state, nodes, edges, positions, loading, error, ready, layoutDir, keepViewRef,
     truncated: state.truncated,
-    setLayoutDir,
-    relayout: () => setLayoutTick((t) => t + 1),
+    setLayoutDir: (dir: LayoutDirection) => { keepViewRef.current = false; setLayoutDir(dir); },
+    relayout: () => { keepViewRef.current = false; setLayoutTick((t) => t + 1); },
     expandPackage: (name: string) => dispatch({ type: "expandPackage", name }),
-    collapsePackage: (name: string) => dispatch({ type: "collapsePackage", name }),
+    collapsePackage: (name: string) => { keepViewRef.current = false; dispatch({ type: "collapsePackage", name }); },
     expandAll: () => {
       const names = nodes.filter((n) => n.kind === "package").map(pkgName).slice(0, EXPAND_ALL_LIMIT);
       dispatch({ type: "setExpanded", names: [...state.expandedPackages, ...names] });

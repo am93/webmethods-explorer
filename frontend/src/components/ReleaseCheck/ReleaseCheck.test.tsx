@@ -221,7 +221,7 @@ test("after a pool edit the old result is dimmed and marked until the re-check a
   await screen.findByText(/1 finding:/);
   expect(screen.queryByText(/Re-checking/)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Remove XYZ-1" }));
-  expect(await screen.findByText("Re-checking against the updated pool…")).toBeInTheDocument();
+  expect(await screen.findByText("Re-checking…")).toBeInTheDocument();
   expect(screen.getByText(/1 finding:/).closest("[data-stale]")).toHaveClass("opacity-50");
   expect(calls.filter((c) => c.url.includes("release-check"))).toHaveLength(2);
   act(() => release!());

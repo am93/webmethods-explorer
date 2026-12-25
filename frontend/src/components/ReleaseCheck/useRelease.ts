@@ -19,7 +19,7 @@ export const useReleaseCheck = (iid: string | null, ticket: string | null) =>
     enabled: !!iid && !!ticket,
     retry: false,
     staleTime: 0,
-    refetchOnWindowFocus: false, // a heavy check: only on Check or after a pool edit
+    refetchOnWindowFocus: false, // a heavy check: only on Check, after a pool edit or a finished scan
   });
 
 /** A pool edit; it names its instance so an answer arriving after an instance switch updates the right cache. */

@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 import type { GraphEdge, GraphNode, RelatedExpansion } from "../api/graphTypes";
+import { scanStore } from "../stores/scanStore";
 import { useGraph } from "./useGraph";
 
 vi.mock("../components/DependencyGraph/layout", () => ({ layoutGraph: async () => ({}) }));
@@ -107,4 +108,32 @@ describe("'>' on reference packages added through a ticket seed", () => {
     expect(openSet(r)).toEqual(["PkgA"]);
     expect(r.current.state.related).toEqual(before);
   });
+});
+
+test("a finished scan refetches the graph, keeps neighbour expansions and keeps the view", async () => {
+  const node = (id: string): GraphNode => ({ id: `pkg:${id}`, kind: "package", label: id, package: id, expandable: true, expanded: false });
+  let scanned = false;
+  const bodies: { seeds: string[]; direction: string }[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (_u: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as { seeds: string[]; direction: string };
+    bodies.push(body);
+    const names = body.seeds[0] === "Acme" && body.direction === "outgoing" // the neighbour expansion
+      ? ["Acme", scanned ? "New" : "Old"] : ["Acme", ...(scanned ? [] : ["Gone"])];
+    return new Response(JSON.stringify({ ...empty, nodes: names.map(node) }));
+  }));
+  const { result } = renderHook(() => useGraph({ instanceId: "i9", selection: ["pkg:Acme"], mock: false }));
+  const ids = () => Object.keys(result.current.state.nodes).sort();
+  await waitFor(() => expect(ids()).toEqual(["pkg:Acme", "pkg:Gone"]));
+  await act(() => result.current.expandNeighbors(acme, "outgoing"));
+  expect(ids()).toEqual(["pkg:Acme", "pkg:Gone", "pkg:Old"]);
+
+  act(() => scanStore.finished("other"));
+  expect(bodies.length).toBe(2);
+
+  scanned = true;
+  act(() => scanStore.finished("i9"));
+  await waitFor(() => expect(ids()).toEqual(["pkg:Acme", "pkg:New"]));
+  expect(result.current.keepViewRef.current).toBe(true);
+  act(() => result.current.collapsePackage("Acme"));
+  expect(result.current.keepViewRef.current).toBe(false);
 });

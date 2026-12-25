@@ -171,7 +171,7 @@ export default function ReleaseCheckView() {
     body = (
       <>
         <p role="status" aria-live="polite" className={stale ? "border-b border-line px-3 py-1 text-[11px] text-amber-300" : "sr-only"}>
-          {stale ? (refetching ? "Re-checking against the updated pool…" : "The pool changed since this check; choose Check to update it.") : ""}
+          {stale ? (refetching ? "Re-checking…" : "The pool changed since this check; choose Check to update it.") : ""}
         </p>
         <div aria-busy={refetching || undefined} data-stale={stale || undefined} className={`flex min-h-0 flex-1 flex-col ${stale ? "opacity-50" : ""}`}>
         <Summary r={result} emptyPoolTickets={emptyPoolTickets} />
