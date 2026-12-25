@@ -46,7 +46,7 @@ def create_app(paths: AppPaths | None = None, static: Path | None = None) -> Fas
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         engine = create_db_engine(paths.database_file)
-        run_migrations(engine)
+        run_migrations(engine, paths)
         app.state.paths = paths
         app.state.engine = engine
         app.state.session_factory = make_session_factory(engine)

@@ -19,6 +19,7 @@ from app.portable.paths import AppPaths
 log = logging.getLogger("wm_explorer.backup")
 
 PENDING_NAME = "restore.pending"
+PRE_MIGRATION_KEEP = 3
 _FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,150}\.db$")
 
 
@@ -56,6 +57,19 @@ def create_backup(paths: AppPaths) -> BackupInfo:
         dest = paths.backups / f"backup-{stamp}-{n}.db"
     _sqlite_copy(paths.database_file, dest)
     return _info(dest)
+
+
+def create_pre_migration_backup(paths: AppPaths, revision: str) -> None:
+    paths.backups.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
+    _sqlite_copy(paths.database_file, paths.backups / f"pre-migration-{revision}-{stamp}.db")
+    # A migration that keeps failing adds a copy of a half-migrated database at every start: the first copy of
+    # this revision is the clean one and is never pruned.
+    first, *later = sorted(paths.backups.glob(f"pre-migration-{revision}-*.db"))
+    others = sorted((p for p in paths.backups.glob("pre-migration-*.db") if p != first),
+                    key=lambda p: p.stat().st_mtime_ns)
+    for p in others[:-PRE_MIGRATION_KEEP]:
+        p.unlink(missing_ok=True)
 
 
 def _sqlite_copy(src_path: Path, dest: Path) -> None:

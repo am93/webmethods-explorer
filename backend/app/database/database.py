@@ -5,8 +5,13 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
+
+from app.portable.paths import AppPaths
+from app.services.backup_service import create_pre_migration_backup
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 
@@ -34,12 +39,53 @@ def make_session_factory(engine: Engine) -> sessionmaker[Session]:
     return sessionmaker(engine, expire_on_commit=False)
 
 
-def run_migrations(engine: Engine) -> None:
+# Same columns and trigger bodies as migration 0002.
+_FTS_COLS = "name, qualified_name, description, package_name"
+_NEW = "new.rowid, new.name, new.qualified_name, new.description, new.package_name"
+_OLD = "old.rowid, old.name, old.qualified_name, old.description, old.package_name"
+
+
+def _search_triggers(table: str) -> dict[str, str]:
+    insert = f"INSERT INTO {table}(rowid, {_FTS_COLS}) VALUES ({_NEW});"
+    delete = f"INSERT INTO {table}({table}, rowid, {_FTS_COLS}) VALUES ('delete', {_OLD});"
+    return {
+        f"{table}_{kind}": f"CREATE TRIGGER {table}_{kind} AFTER {event_} ON asset BEGIN {body} END"
+        for kind, event_, body in (("ai", "INSERT", insert), ("ad", "DELETE", delete),
+                                   ("au", "UPDATE", f"{delete} {insert}"))
+    }
+
+
+def _ensure_search_triggers(conn) -> None:  # noqa: ANN001
+    """Heal a database left without triggers by an interrupted migration (DDL there does not roll back)."""
+    query = text("SELECT name FROM sqlite_master WHERE type IN ('table', 'trigger')")
+    existing = set(conn.execute(query).scalars())
+    for table in ("asset_fts", "asset_fts_trigram"):  # trigram is optional
+        if table not in existing:
+            continue
+        missing = {n: sql for n, sql in _search_triggers(table).items() if n not in existing}
+        if not missing:
+            continue
+        # Rebuild first: it opens the transaction, so a kill here cannot leave triggers over a stale index.
+        conn.execute(text(f"INSERT INTO {table}({table}) VALUES ('rebuild')"))
+        for sql in missing.values():
+            conn.execute(text(sql))
+
+
+def run_migrations(engine: Engine, paths: AppPaths | None = None) -> None:
+    """Upgrade to head. With ``paths``, an existing database that needs an upgrade is copied first."""
     cfg = Config()
     cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
+    if paths is not None:
+        script = ScriptDirectory.from_config(cfg)
+        with engine.connect() as conn:
+            current = MigrationContext.configure(conn).get_current_revision()
+        # Not for a new database, nor an unknown (newer) revision: upgrade() fails on that without changes.
+        if current != script.get_current_head() and current in {r.revision for r in script.walk_revisions()}:
+            create_pre_migration_backup(paths, current)
     with engine.begin() as conn:
         cfg.attributes["connection"] = conn
         command.upgrade(cfg, "head")
+        _ensure_search_triggers(conn)
 
 
 def database_status(engine: Engine) -> dict[str, object]:
