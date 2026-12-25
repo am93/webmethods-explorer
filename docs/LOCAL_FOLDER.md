@@ -20,7 +20,8 @@ Safety rules: files are read and parsed with no database transaction open; the p
 one lock (one writer at a time; the later stages - dependencies, code search, removal - run after all packages and
 rely on SQLite `busy_timeout` 30 s as a second line of defence), per-package results are merged
 in listing order after all packages finished, and dependency refresh, code search and removal marking run only after
-the last package finished. **Cancel** stops all packages in flight after their current step; packages already saved
+the last package finished. When removal marking removes something, references are resolved again in the same
+transaction, so references to a moved or renamed target resolve in that scan. **Cancel** stops all packages in flight after their current step; packages already saved
 stay, nothing is marked removed.
 
 ## Reading files and timing

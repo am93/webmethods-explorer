@@ -408,7 +408,8 @@ def _reresolve_unresolved(s: Session, instance_id: str, scan_id: str) -> None:
         select(Dependency, Asset)
         .join(Asset, Asset.id == Dependency.source_asset_id)
         .where(Dependency.instance_id == instance_id, Dependency.resolution_status == "unresolved",
-               Dependency.target_asset_id.is_(None), Dependency.discovery_method.in_(_SOURCE_METHODS),
+               Dependency.target_asset_id.is_(None),
+               Dependency.discovery_method.in_((*_SOURCE_METHODS, "inferred")),
                Asset.removed_at.is_(None))
     ).all()  # fmt: skip
     if not rows:
@@ -418,7 +419,7 @@ def _reresolve_unresolved(s: Session, instance_id: str, scan_id: str) -> None:
                other_qualified_name=d.target_ref or "", other_package=d.target_package,
                relationship_type=d.relationship_type, evidence_source=d.evidence_source,
                discovery_method=d.discovery_method,
-               evidence={k: v for k, v in (d.evidence or {}).items() if k == "reported_by"})
+               evidence={k: v for k, v in (d.evidence or {}).items() if k != "ambiguous_candidates"})
         for d, a in rows
     ]  # fmt: skip
     result = resolve_references(s, instance_id, refs)
@@ -634,12 +635,16 @@ def _invalidate_instance_checksums(sf, instance_ids: set[str] | list[str]) -> No
 def _mark_removed(
     sf, instance_id: str, seen: set[tuple[str, str, str]], package_names: set[str],
     skipped_packages: frozenset[str] | set[str] = frozenset(),
-) -> int:
+    *, scan_id: str, refs: list[RawRef],
+) -> tuple[int, int | None]:
     """Mark assets that are no longer there as removed.
 
     ``skipped_packages`` are packages that exist but were excluded from this scan: they are
     left alone. Edges from removed assets are deleted; edges that pointed at them become
-    unresolved so no reader shows a link to something that is gone.
+    unresolved so no reader shows a link to something that is gone, then resolved again (in the same
+    transaction): while the old copy was alive, a moved target was ambiguous. ``refs`` are this scan's
+    references; the second value returned is how many source-reported ones are still unresolved, or None
+    when nothing was removed.
     """
     now = utcnow()
     with sf() as s, s.begin():
@@ -661,6 +666,7 @@ def _mark_removed(
                         select(Asset.qualified_name).where(Asset.id == Dependency.target_asset_id).scalar_subquery(),
                     ),
                     target_asset_id=None,
+                    target_package=None,  # the old package must not restrict the new lookup
                     resolution_status="unresolved",
                 )
             )
@@ -670,7 +676,15 @@ def _mark_removed(
                    Package.name.not_in(package_names | set(skipped_packages)))
             .values(removed_at=now)
         )  # fmt: skip
-        return len(gone)
+        if not gone:
+            return 0, None
+        _reresolve_unresolved(s, instance_id, scan_id)
+        # references that were never stored (ambiguous code references, inverted "dependents" entries)
+        result = resolve_references(s, instance_id, refs)
+        store_dependencies(s, instance_id, [d for d in result.dependencies if d.target_asset_id], scan_id=scan_id)
+        unresolved = sum(1 for d in result.dependencies
+                         if d.target_asset_id is None and d.discovery_method in _SOURCE_METHODS)  # fmt: skip
+        return len(gone), unresolved
 
 
 def _recover_interrupted(sf) -> int:
@@ -1108,6 +1122,7 @@ class ScanManager:
                 await self._db(_invalidate_checksums, self.sf, run.changed_ids)
             run.add_time("dependencies_s", perf_counter() - t_dep)
 
+        code_refs: list[RawRef] = []
         if not run.cancel.is_set() and getattr(source, "analyze_code", False) and (run.successes or run.kind in CODE_KINDS):
             run.phase = "code analysis"
             await self._persist_activity(run, force=True)
@@ -1124,6 +1139,7 @@ class ScanManager:
                     await self._persist_activity(run, force=True)
                     run.counters.dependencies_discovered += await self._db(
                         _code_save, self.sf, iid, run.scan_id, search)
+                    code_refs = search.refs
                     run.activity = None
                 if warns:
                     await self._db(_add_errors, self.sf, run.scan_id, iid,
@@ -1148,9 +1164,12 @@ class ScanManager:
             run.phase = "removal"
             t_rm = perf_counter()
             try:
-                run.counters.assets_removed = await self._db(
-                    _mark_removed, self.sf, iid, run.seen, names, skipped
-                )
+                run.counters.assets_removed, unresolved = await self._db(
+                    _mark_removed, self.sf, iid, run.seen, names, skipped,
+                    scan_id=run.scan_id, refs=[*run.refs, *code_refs],
+                )  # fmt: skip
+                if unresolved is not None:
+                    run.counters.unresolved_references = unresolved
             except Exception as exc:  # noqa: BLE001
                 run.counters.api_errors += 1
                 await self._db(_add_errors, self.sf, run.scan_id, iid,
