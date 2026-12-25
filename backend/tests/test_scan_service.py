@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import shutil
 from pathlib import Path
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from app.database.database import create_db_engine, make_session_factory, run_migrations
 from app.database.models import (
@@ -18,6 +19,7 @@ from app.database.models import (
     ScanError,
 )
 from app.scanner.fixture_source import FixtureInventorySource
+from app.services import scan_service
 from app.services.scan_service import (
     ScanConflictError,
     ScanManager,
@@ -136,7 +138,7 @@ async def test_incremental_skips_unchanged(sf, fixdir):
     await run_scan(mgr, iid, "full")
     with sf() as s:
         deps_before = s.scalar(select(func.count()).select_from(Dependency))
-        snaps_before = s.scalar(select(func.count()).select_from(AssetSnapshot))
+        assert s.scalar(select(func.count()).select_from(AssetSnapshot)) == 0
     sid = await run_scan(mgr, iid, "incremental")
     sc = scan_row(sf, sid)
     assert sc.status == "succeeded" and sc.complete is False  # only full scans are complete
@@ -144,7 +146,7 @@ async def test_incremental_skips_unchanged(sf, fixdir):
     assert sc.dependencies_discovered == 0
     with sf() as s:
         assert s.scalar(select(func.count()).select_from(Dependency)) == deps_before
-        assert s.scalar(select(func.count()).select_from(AssetSnapshot)) == snaps_before
+        assert s.scalar(select(func.count()).select_from(AssetSnapshot)) == 0
 
 
 async def test_changed_asset_refreshed_and_removed_only_by_complete_full(sf, fixdir, tmp_path):
@@ -166,7 +168,7 @@ async def test_changed_asset_refreshed_and_removed_only_by_complete_full(sf, fix
     assert po.checksum == "o-po-2" and po.description.endswith("(v2)")
     assert a[("AcmeAdapters", "acme.adapters.jdbc:legacyInsert")].removed_at is None
     with sf() as s:
-        assert s.scalar(select(func.count()).select_from(AssetSnapshot).where(AssetSnapshot.asset_id == po.id)) == 2
+        assert s.scalar(select(func.count()).select_from(AssetSnapshot)) == 0  # written but never read: stopped
         helpers = s.scalar(select(Asset.id).where(Asset.qualified_name == "acme.core.util:Helpers"))
         assert s.scalar(select(func.count()).select_from(Dependency).where(
             Dependency.source_asset_id == po.id, Dependency.target_asset_id == helpers)) == 1
@@ -446,3 +448,60 @@ async def test_a_scan_being_created_during_shutdown_is_cancelled(sf, fixdir):
     assert scan_row(sf, sid).status == "cancelled"
     with pytest.raises(ScanConflictError):
         await mgr.start(iid, "full")
+
+
+# ---------------------------------------------------------------- bounded growth, dependency refresh
+async def test_scan_errors_kept_only_for_the_newest_scans(sf, fixdir, monkeypatch):
+    monkeypatch.setattr(scan_service, "SCAN_ERRORS_KEEP", 2)
+    iid = mk_instance(sf, source="fixture", fixture_dir=str(fixdir))
+    other = mk_instance(sf, "B", source="fixture", fixture_dir=str(fixdir))
+    mgr = manager(sf)
+    first_other = await run_scan(mgr, other)
+    sids = [await run_scan(mgr, iid) for _ in range(4)]
+    with sf() as s:
+        with_errors = set(s.scalars(select(ScanError.scan_id)))
+    assert with_errors == {first_other, *sids[-2:]}
+    assert [scan_row(sf, i).extraction_errors for i in sids] == [2, 2, 2, 2]  # scan rows and counters stay
+
+
+async def test_failed_error_pruning_keeps_the_scan_result(sf, fixdir, monkeypatch):
+    def boom(*_a):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(scan_service, "_prune_scan_errors", boom)
+    iid = mk_instance(sf, source="fixture", fixture_dir=str(fixdir))
+    sid = await run_scan(manager(sf), iid)
+    assert scan_row(sf, sid).status == "succeeded"
+
+
+async def test_withdrawn_dependent_drops_its_edge(sf, fixdir):
+    iid = mk_instance(sf, source="fixture", fixture_dir=str(fixdir))
+    mgr = manager(sf)
+    await run_scan(mgr, iid)
+    p = fixdir / "packages/AcmeOrders/assets.json"
+    data = json.loads(p.read_text())
+    po = next(a for a in data["assets"] if a["qualified_name"] == "acme.orders.flows:processOrder")
+    po["dependents"] = []
+    p.write_text(json.dumps(data))
+    await run_scan(mgr, iid)
+    with sf() as s:
+        ids = {a.qualified_name: a.id for a in s.scalars(select(Asset))}
+        edge = (ids["acme.orders.triggers:orderTrigger"], ids["acme.orders.flows:processOrder"])
+        assert edge not in {(d.source_asset_id, d.target_asset_id) for d in s.scalars(select(Dependency))}
+
+
+def test_refresh_reads_reported_by_once_not_per_chunk(sf):
+    iid = mk_instance(sf)
+    statements = []
+    engine = sf.kw["bind"]
+
+    def record(_conn, _cur, statement, parameters, *_a):
+        if "evidence" in statement and "JSON" in statement.upper():
+            statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        scan_service._refresh_dependencies(sf, iid, None, [f"id{i}" for i in range(1000)], [], 0)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert len(statements) <= 1

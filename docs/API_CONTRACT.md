@@ -68,7 +68,7 @@ Credentials are never returned.
 ## Scans (`/api/scans`) – batch 2
 `ScanOut {id,instance_id,kind:"full|incremental|package",status:"queued|running|succeeded|partial|failed|cancelled|interrupted",complete:bool,target_package,started_at,ended_at,duration_s,packages_scanned,assets_discovered,assets_updated,assets_unchanged,assets_removed,dependencies_discovered,unresolved_references,extraction_errors,api_errors,progress:{phase,packages_total,packages_done,current_package,in_progress?,activity?,concurrency?,timing?}|null}` (`timing`: seconds per phase + `files_opened`/`bytes_read`; optional)
 - `POST /scans {instance_id,kind,package?}` -> 202 ScanOut; 409 if a scan is queued/running for that instance; 404 unknown instance.
-- `GET /scans?instance_id=&limit=&offset=` -> Page[ScanOut] (newest first) · `GET /scans/{id}` · `POST /scans/{id}/cancel` (cooperative; 409 if finished) · `GET /scans/{id}/errors` -> Page[ScanErrorOut {id,package_name,asset_name,phase,category,message,created_at}]
+- `GET /scans?instance_id=&limit=&offset=` -> Page[ScanOut] (newest first) · `GET /scans/{id}` · `POST /scans/{id}/cancel` (cooperative; 409 if finished) · `GET /scans/{id}/errors` -> Page[ScanErrorOut {id,package_name,asset_name,phase,category,message,created_at}] (empty for scans older than the 20 most recent of the instance; the scan's counters remain)
 - Rules: only a scan with `complete=true` may set `removed_at`; failed/partial/cancelled scans never remove assets; unchanged checksum => skip refetch; at startup, scans left `running|queued` become `interrupted`.
 
 ## Export / settings / backup – batch 2

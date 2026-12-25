@@ -40,12 +40,11 @@ from time import perf_counter
 from typing import Any, TypeVar
 
 from fastapi import FastAPI
-from sqlalchemy import delete, exists, func, or_, select, update
+from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.database.models import (
     Asset,
-    AssetSnapshot,
     AssetTicket,
     Dependency,
     IntegrationServerInstance,
@@ -79,6 +78,7 @@ T = TypeVar("T")
 _SOURCE_METHODS = ("server_reported", "static")
 KINDS = ("full", "incremental", "package", "code", "code_incremental")
 CODE_KINDS = ("code", "code_incremental")  # text search only; optionally one package (target_package)
+SCAN_ERRORS_KEEP = 20  # scans per instance whose scan_error rows are kept; the scan rows themselves stay
 ACTIVE_STATUSES = ("queued", "running")
 SourceFactory = Callable[[IntegrationServerInstance], "InventorySource | Awaitable[InventorySource]"]
 
@@ -209,6 +209,13 @@ def _write_final(sf, run, snap: Snapshot, **fields: Any) -> None:
 def _add_errors(sf, scan_id: str, instance_id: str, errors: list[ErrorRec]) -> None:
     with sf() as s, s.begin():
         _insert_errors(s, scan_id, instance_id, errors)
+
+
+def _prune_scan_errors(sf, instance_id: str) -> None:
+    with sf() as s, s.begin():
+        newest = (select(Scan.id).where(Scan.instance_id == instance_id)
+                  .order_by(Scan.started_at.desc(), Scan.id.desc()).limit(SCAN_ERRORS_KEEP))  # fmt: skip
+        s.execute(delete(ScanError).where(ScanError.instance_id == instance_id, ScanError.scan_id.not_in(newest)))
 
 
 def _load_known_checksums(sf, instance_id: str, package: str) -> dict[AssetKey, str]:
@@ -354,8 +361,6 @@ def _persist_package(
             _apply_full(a, ra, now)
             if comment_changed:
                 _store_change_info(s, a, ra.description)
-            if changed:
-                s.add(AssetSnapshot(asset_id=a.id, scan_id=scan_id, checksum=ra.checksum, raw=ra.raw))
             if changed or force or retry or revived:
                 out.changed_ids.append(a.id)
                 for e in ra.references:
@@ -384,17 +389,16 @@ def _refresh_dependencies(
 ) -> tuple[int, int]:
     """Replace server-reported dependencies of changed assets; returns (inserted, unresolved)."""
     with sf() as s, s.begin():
+        ours = (Dependency.instance_id == instance_id, Dependency.discovery_method.in_(_SOURCE_METHODS))
         for chunk in _chunks(changed_ids):
-            s.execute(
-                delete(Dependency).where(
-                    Dependency.instance_id == instance_id,
-                    Dependency.discovery_method.in_(_SOURCE_METHODS),
-                    or_(
-                        Dependency.source_asset_id.in_(chunk),
-                        Dependency.evidence["reported_by"].as_string().in_(chunk),
-                    ),
-                )
-            )
+            s.execute(delete(Dependency).where(*ours, Dependency.source_asset_id.in_(chunk)))
+        if changed_ids:
+            # Edges reported by the TARGET ("dependents"). Read once: the JSON value has no index.
+            reporter = Dependency.evidence["reported_by"].as_string()
+            changed = set(changed_ids)
+            rows = s.execute(select(Dependency.id, reporter).where(*ours, reporter != Dependency.source_asset_id))
+            for chunk in _chunks([i for i, owner in rows if owner in changed]):
+                s.execute(delete(Dependency).where(Dependency.id.in_(chunk)))
         result = resolve_references(s, instance_id, refs)
         inserted = store_dependencies(s, instance_id, result.dependencies, scan_id=scan_id)
         unresolved = result.unresolved_count
@@ -1011,6 +1015,10 @@ class ScanManager:
             self._log_timing(run)
             await self._db(_write_final, self.sf, run, run.snapshot(), status=status, complete=complete,
                            ended_at=utcnow())
+            try:
+                await self._db(_prune_scan_errors, self.sf, iid)
+            except Exception:  # noqa: BLE001 - housekeeping must not fail a finished scan
+                log.exception("could not prune old scan errors")
         finally:
             self._runs.pop(iid, None)
             self._by_scan.pop(run.scan_id, None)

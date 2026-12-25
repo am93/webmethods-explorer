@@ -10,7 +10,7 @@ export default function ScanErrors({ scanId }: { scanId: string }) {
   if (q.isLoading) return <div className="text-xs text-muted">Loading errors…</div>;
   if (q.error) return <div role="alert" className="text-xs text-red-400">Failed to load errors: {(q.error as Error).message}</div>;
   const page = q.data;
-  if (!page || !page.total) return <div className="text-xs text-muted">No errors recorded.</div>;
+  if (!page || !page.total) return <div className="text-xs text-muted">No error details. They are kept only for the 20 most recent scans of an instance.</div>;
   return (
     <div>
       <table className="w-full text-left text-[11px]" aria-label="Scan errors">

@@ -48,8 +48,8 @@ All server-scoped rows carry `instance_id`.
 | `ticket_pool` | instance_id (FK, cascade), ticket (upper-cased), added_at; PK instance_id+ticket: the reference tickets of the Release check (max 200 per instance) |
 | `dependency` | id, instance_id, source_asset_id, target_asset_id (NULL if unresolved), source_package, target_package, target_ref (raw text), relationship_type, discovery_method, evidence_source, confidence, resolution_status, extracted_at, evidence JSON, scan_id |
 | `scan` | id, instance_id, kind (full/incremental/package), status, started/ended_at, counters (packages, discovered, updated, unchanged, removed, deps, unresolved, extraction_errors, api_errors), complete (bool: only complete scans may mark removals) |
-| `scan_error` | id, scan_id, package_name, asset_name, phase, category (api/extraction/permission/timeout), message |
-| `asset_snapshot` | id, asset_id, scan_id, checksum, raw JSON, captured_at |
+| `scan_error` | id, scan_id, package_name, asset_name, phase, category (api/extraction/permission/timeout), message; rows are kept only for the 20 most recent scans of an instance |
+| `asset_snapshot` | id, asset_id, scan_id, checksum, raw JSON, captured_at (no longer written; kept for existing databases) |
 | `application_settings` | key, value JSON |
 | `asset_fts` | FTS5 virtual table (name, qualified_name, description, package) + trigram table when SQLite supports it (3.54 here does) |
 

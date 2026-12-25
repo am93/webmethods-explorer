@@ -48,6 +48,7 @@ test("starting a scan polls GET /scans/{id} until it finishes, then stops and re
   await waitFor(() => expect(screen.queryByRole("progressbar")).toBeNull(), { timeout: 5000 });
   expect(screen.getAllByText("Partial").length).toBeGreaterThan(0);
   expect(screen.getByText(/never removes assets/, { selector: "p.text-amber-300" })).toBeInTheDocument();
+  expect(await screen.findByText(/kept only for the 20 most recent scans/)).toBeInTheDocument(); // counters > 0, rows pruned
   expect(invalidate.mock.calls.some(([f]) => (f as { queryKey?: unknown[] }).queryKey?.[0] === "inv")).toBe(true);
 
   const settled = calls.filter((c) => c.path === "/api/scans/s1").length;
