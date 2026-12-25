@@ -58,7 +58,7 @@ def _build(tmp_path: Path) -> tuple[RepoBuilder, Path]:
     return b, folder
 
 
-def _seed(client, iid: str, scan_end: datetime | None = None) -> dict[str, str]:
+def _seed(client, iid: str, scan_end: datetime | None = None, kind: str = "full") -> dict[str, str]:
     s = client.app.state.session_factory()
     ids: dict[str, str] = {}
     for p in ("PkgA", "PkgB", "PkgC"):
@@ -83,7 +83,7 @@ def _seed(client, iid: str, scan_end: datetime | None = None) -> dict[str, str]:
     dep("one", "two")
     dep("one", "other")  # other never changes: never shown
     dep("z", "one", "references")
-    s.add(Scan(instance_id=iid, kind="full", status="succeeded", complete=True,
+    s.add(Scan(instance_id=iid, kind=kind, status="succeeded", complete=True,
                ended_at=scan_end or utcnow()))
     s.commit()
     s.close()
@@ -150,6 +150,33 @@ def test_status_warns_when_scan_older_than_head(client, tmp_path):
     _seed(client, iid, scan_end=datetime.fromtimestamp(500, UTC))
     st = client.get(f"/api/instances/{iid}/git/status").json()
     assert [w["code"] for w in st["warnings"]] == ["scan_may_be_stale"]
+
+
+@pytest.mark.parametrize("kind", ["package", "code", "code_incremental", "incremental"])
+def test_only_full_or_incremental_scans_clear_the_stale_warning(client, tmp_path, kind):
+    b, folder = _build(tmp_path)
+    b.close()
+    iid = _instance(client, folder)
+    _seed(client, iid, scan_end=datetime.fromtimestamp(500, UTC))
+    s = client.app.state.session_factory()
+    s.add(Scan(instance_id=iid, kind=kind, status="succeeded", ended_at=utcnow()))
+    s.commit()
+    s.close()
+    for r in (client.get(f"/api/instances/{iid}/git/status").json(), _changes(client, iid, to="HEAD")):
+        codes = [w["code"] for w in r["warnings"]]
+        assert ("scan_may_be_stale" in codes) is (kind != "incremental")
+        assert r["last_scan"]["kind"] == kind
+
+
+def test_package_scan_only_is_not_no_scan_but_may_be_stale(client, tmp_path):
+    b, folder = _build(tmp_path)
+    b.close()
+    iid = _instance(client, folder)
+    _seed(client, iid, kind="package")
+    for r in (client.get(f"/api/instances/{iid}/git/status").json(), _changes(client, iid, to="HEAD")):
+        codes = [w["code"] for w in r["warnings"]]
+        assert "scan_may_be_stale" in codes and "no_scan" not in codes
+        assert r["last_scan"]["kind"] == "package"
 
 
 # ------------------------------------------------------------------------------------------------ commits

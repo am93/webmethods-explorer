@@ -128,7 +128,9 @@ validation is `422` too). `detail` is always a plain string. Incomplete diffs (s
 inside the diff) answer `200` with `complete:false` and a warning.
 `GitWarning {code, message}` codes: `shallow`, `partial`, `no_commits`, `head_unreadable`, `folder_not_in_head`, `history_truncated`,
 `missing_objects`, `shallow_boundary`, `too_many_changes`, `too_many_entities`, `too_many_edges`, `range_not_linear`,
-`no_scan`, `scan_may_be_stale` (HEAD's committer time is after the last scan ended), and on status the error codes.
+`no_scan`, `scan_may_be_stale` (HEAD's committer time is after the last full or incremental scan ended, or there is no
+such scan; package and code-only scans do not count), and on status the error codes. `last_scan` is the newest finished
+scan of any kind.
 - `GET /status` -> `{is_repo, error:"not_folder_instance"|"not_a_repo"|"unsupported_repo"|null, message|null, prefix,
   head|null, branch|null, detached, shallow, partial, single_package|null, last_scan:{id,kind,status,ended_at}|null,
   warnings}`. Never an error for a missing repo: `is_repo:false` instead.
