@@ -428,8 +428,11 @@ def _reresolve_unresolved(s: Session, instance_id: str, scan_id: str) -> None:
         return
     store_dependencies(s, instance_id, resolved, scan_id=scan_id)
     s.flush()
+    found = {(d.source_asset_id, d.relationship_type) for d in resolved}
     for d, _a in rows:
         # drop the stale unresolved row once a resolved edge to a same-named target exists
+        if (d.source_asset_id, d.relationship_type) not in found:  # one query per row is too slow for all
+            continue
         covered = s.scalar(
             select(
                 exists().where(
