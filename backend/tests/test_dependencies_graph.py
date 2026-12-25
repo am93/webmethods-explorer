@@ -361,3 +361,21 @@ def test_related_expansion_respects_hide_intra_and_removed(w):
 def datetime_now():
     from app.database.models import utcnow
     return utcnow()
+
+
+@pytest.mark.parametrize("level", ["entity", "package"])
+@pytest.mark.parametrize("chunk", [500, 1])
+def test_edge_counts_not_doubled_at_depth_with_both(w, monkeypatch, level, chunk):
+    monkeypatch.setattr("app.dependencies.graph_builder.CHUNK", chunk)
+    seeds = [w.ids["a:svc"]] if level == "entity" else ["A"]
+
+    def counts(depth):
+        g = build_graph(w.s, req(level=level, seeds=seeds, direction="both", depth=depth))
+        return {e.id: e.count for e in g.edges}
+
+    shallow, deep = counts(1), counts(3)
+    assert shallow
+    assert {k: deep[k] for k in shallow} == shallow
+    # nothing in the fixture has two rows between the same pair, except A->B at package level
+    a_to_b = "pkg:A->pkg:B:references" if level == "package" else None
+    assert all(n == (2 if k == a_to_b else 1) for k, n in deep.items()), deep

@@ -208,6 +208,7 @@ def build_entity_graph(session: Session, req: GraphRequest) -> GraphResponse:
     out_ok = req.direction in ("outgoing", "both")
     in_ok = req.direction in ("incoming", "both")
 
+    counted: set[int] = set()  # "both" fetches a row again from its other end
     for _ in range(req.depth):
         if not frontier:
             break
@@ -216,6 +217,8 @@ def build_entity_graph(session: Session, req: GraphRequest) -> GraphResponse:
         load(x for d in rows for x in (d.source_asset_id, d.target_asset_id) if x)
         nxt: list[str] = []
         for d in rows:
+            if d.id in counted:
+                continue
             src, tgt = d.source_asset_id, d.target_asset_id
             src_node, tgt_node = f"asset:{src}", None
             # source end
@@ -243,6 +246,7 @@ def build_entity_graph(session: Session, req: GraphRequest) -> GraphResponse:
                     visited.add(tgt)
                     nxt.append(tgt)
                 tgt_node = f"asset:{tgt}"
+            counted.add(d.id)
             acc.add_edge(
                 src_node, tgt_node, d.relationship_type, d.confidence, d.resolution_status,
                 [d.discovery_method], 1, d.resolution_status == "error",
@@ -403,7 +407,9 @@ def build_package_graph(session: Session, req: GraphRequest) -> GraphResponse:
             visited.add(s)
             frontier.append(s)
 
-    edge_rows: list[tuple] = []
+    # Keyed by the group columns: a group fetched again (next level, or another chunk) already
+    # carries its full count, so it replaces rather than adds.
+    edge_rows: dict[tuple, tuple] = {}
     for _ in range(req.depth):
         if not frontier:
             break
@@ -418,7 +424,7 @@ def build_package_graph(session: Session, req: GraphRequest) -> GraphResponse:
                 if not (out_ok and src in fset and src in visited):
                     continue
             elif src == tgt:
-                edge_rows.append(row)
+                edge_rows[row[:7]] = row
                 continue
             # discover neighbour packages
             if src not in visited:
@@ -435,13 +441,13 @@ def build_package_graph(session: Session, req: GraphRequest) -> GraphResponse:
                     continue
                 visited.add(tgt)
                 nxt.append(tgt)
-            edge_rows.append(row)
+            edge_rows[row[:7]] = row
         frontier = nxt
 
     expanded_pkgs = expand & visited
     covered = _expand_related(session, req, acc, visited, tickets) if req.expand_related else set()
     # Aggregated package edges (skip those touching expanded packages and self loops).
-    for src, tgt, ref, rel, conf, method, status, cnt, err in edge_rows:
+    for src, tgt, ref, rel, conf, method, status, cnt, err in edge_rows.values():
         if src in expanded_pkgs or tgt in expanded_pkgs or src == tgt or (src, tgt) in covered:
             continue
         if src not in visited or (tgt is not None and tgt not in visited):
