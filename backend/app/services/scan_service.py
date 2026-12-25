@@ -57,7 +57,7 @@ from app.database.models import (
 )
 from app.dependencies.resolver import RawRef, resolve_references, store_dependencies
 from app.scanner.asset_scanner import split_qualified_name
-from app.scanner.asset_types import REGISTRY
+from app.scanner.asset_types import REGISTRY, UNKNOWN_TYPE
 from app.scanner.change_log import parse_change_log
 from app.scanner.fixture_source import FixtureInventorySource
 from app.scanner.folder_source import FolderInventorySource, ScanStopped
@@ -299,7 +299,12 @@ def _persist_package(
         for ra in assets:
             key = (ra.qualified_name, ra.asset_type or "")
             a = existing.get(key)
-            out.seen.add((info.name, *key))
+            kept: list[Asset] = []  # known assets that could not be read this time (their type is unknown)
+            if ra.extraction_status == "error" and key[1] == UNKNOWN_TYPE:
+                kept = [r for (qn, _), r in existing.items() if qn == ra.qualified_name and r.removed_at is None]
+            out.seen.update((info.name, ra.qualified_name, r.asset_type) for r in kept)
+            if not kept:
+                out.seen.add((info.name, *key))
             if ra.stub:
                 if a is not None and a.checksum == ra.checksum:
                     a.last_scanned_at, a.removed_at = now, None
@@ -315,7 +320,7 @@ def _persist_package(
                 c["extraction_errors"] += 1
             if ra.extraction_status == "error":
                 # Keep previously extracted metadata; record only the failure.
-                if a is None:
+                if not kept and a is None:
                     a = Asset(id=new_id(), instance_id=instance_id, package_id=pkg.id, package_name=info.name,
                               qualified_name=ra.qualified_name, asset_type=ra.asset_type or "", raw=ra.raw,
                               first_discovered_at=now)  # fmt: skip
@@ -324,9 +329,10 @@ def _persist_package(
                     c["assets_discovered"] += 1
                 else:
                     c["assets_unchanged"] += 1
-                a.extraction_status, a.extraction_error = "error", ra.extraction_error or "extraction failed"
-                a.references_error, a.dependents_error = ra.references_error, ra.dependents_error
-                a.last_scanned_at, a.removed_at = now, None
+                for row in kept or [a]:
+                    row.extraction_status, row.extraction_error = "error", ra.extraction_error or "extraction failed"
+                    row.references_error, row.dependents_error = ra.references_error, ra.dependents_error
+                    row.last_scanned_at, row.removed_at = now, None
                 continue
             is_new = a is None
             changed = is_new or a.checksum != ra.checksum
@@ -595,7 +601,10 @@ def _code_save(sf, instance_id: str, scan_id: str, found: _CodeSearch) -> int:
     with sf() as s, s.begin():
         s.execute(delete(Dependency).where(
             Dependency.instance_id == instance_id, Dependency.evidence_source == EVIDENCE_SOURCE,
-            Dependency.source_package.in_(found.analysed)))
+            Dependency.source_package.in_(found.analysed),
+            # an unreadable asset could not be searched: keep what was found in it before
+            Dependency.source_asset_id.not_in(select(Asset.id).where(
+                Asset.instance_id == instance_id, Asset.extraction_status == "error"))))
         for pname, res in found.results.items():
             _apply_code_notes(s, instance_id, pname, res.searched, res.missing_source, found.structural)
         for pname, fp in found.fingerprints.items():  # remember what was searched, for incremental code scans
