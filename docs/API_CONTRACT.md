@@ -111,7 +111,11 @@ entries (blank/missing/invalid/longer than 200 chars -> `422`); unknown instance
   -> new package. No edges for `shared_*` and none inside one package (same-package dependencies are only listed).
 - `findings` capped at 5000 (highest severity first) -> `truncated: true`. Dependency rows are read in chunks of 500 ids.
 - `warnings` (exact texts): `"new ticket is part of the pool"`, `"the pool is empty"`, `"no assets carry <T>"`,
-  `"<n> unresolved references of the new ticket were not checked"` (unresolved rows whose source has the new ticket).
+  `"<n> unresolved references of the new ticket were not checked"` (unresolved rows whose source has the new ticket),
+  `"<n> unresolved or ambiguous references to the new ticket's entities were not checked"` (unresolved rows of other
+  sources that name one), `"not fully analysed, so calls may be missing: <n> entities of the new ticket, <m> of the
+  pool"` (extraction status not `ok`, or a references problem such as unanalysed Java; an entity on both sides counts
+  as new).
   These cases still answer `200` with empty findings where applicable.
 
 ## Changes view – git (`/api/instances/{iid}/git/*`)

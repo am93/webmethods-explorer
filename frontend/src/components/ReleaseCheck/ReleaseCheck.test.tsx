@@ -158,6 +158,8 @@ test.each([
   ["no assets carry NEW-1", { warnings: ["no assets carry NEW-1"], summary: { ...result([]).summary, new_ticket_entities: 0, new_ticket_packages: 0 } }, "Nothing to compare: no entity carries NEW-1"],
   ["new ticket is part of the pool", { warnings: ["new ticket is part of the pool"] }, "No findings, but the check is incomplete (see warnings)"],
   ["unresolved references", { warnings: ["3 unresolved references of the new ticket were not checked"] }, "No findings, but the check is incomplete (see warnings)"],
+  ["references to the new ticket", { warnings: ["2 unresolved or ambiguous references to the new ticket's entities were not checked"] }, "No findings, but the check is incomplete (see warnings)"],
+  ["not fully analysed", { warnings: ["not fully analysed, so calls may be missing: 1 entities of the new ticket, 0 of the pool"] }, "No findings, but the check is incomplete (see warnings)"],
   ["the pool is empty", { warnings: ["the pool is empty"], pool: [] }, "Nothing to compare: the pool is empty"],
 ] as [string, Partial<ReleaseCheckOut>, string][])("no findings but a warning (%s): no green, a neutral line instead", async (_, extra, text) => {
   backend([["XYZ-1", 1, 1]], () => [200, result([], extra)]);

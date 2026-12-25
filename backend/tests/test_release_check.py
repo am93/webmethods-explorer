@@ -26,9 +26,10 @@ class Seed:
         self.ids: dict[str, str] = {}
         self.pkg: dict[str, str] = {}
 
-    def asset(self, name, package, tickets=(), removed=False):
+    def asset(self, name, package, tickets=(), removed=False, status="ok", ref_error=None):
         a = Asset(instance_id=self.iid, package_name=package, qualified_name=f"x:{name}", namespace_path="x",
-                  name=name, asset_type="flow", removed_at=utcnow() if removed else None)
+                  name=name, asset_type="flow", removed_at=utcnow() if removed else None,
+                  extraction_status=status, references_error=ref_error)
         self.s.add(a)
         self.s.flush()
         for t in tickets:
@@ -36,12 +37,12 @@ class Seed:
         self.ids[name], self.pkg[name] = a.id, package
         return a.id
 
-    def dep(self, src, tgt, rel="invokes"):
+    def dep(self, src, tgt, rel="invokes", ref="missing:svc", pkg=None, evidence=None):
         """src uses tgt; tgt=None -> unresolved reference."""
         self.s.add(Dependency(
             instance_id=self.iid, source_asset_id=self.ids[src],
             target_asset_id=self.ids[tgt] if tgt else None, source_package=self.pkg[src],
-            target_package=self.pkg[tgt] if tgt else None, target_ref=None if tgt else "missing:svc",
+            target_package=self.pkg[tgt] if tgt else pkg, target_ref=None if tgt else ref, evidence=evidence,
             relationship_type=rel, discovery_method="static", evidence_source="flow.xml",
             confidence="high", resolution_status="resolved" if tgt else "unresolved"))
 
@@ -494,3 +495,47 @@ def test_more_than_one_chunk_of_new_entities(client):
     assert body["warnings"] == [f"{n} unresolved references of the new ticket were not checked"]
     assert body["graph"]["edges"] == [
         {"source": "pkg:NA", "target": "pkg:PB", "kind": "depends_on_pool_entity", "count": n}]
+
+
+def test_warns_about_entities_that_were_not_analysed(client):
+    iid, other = _instance(client), _instance(client, "B")
+    sd = Seed(client, iid)
+    sd.asset("java", "NA", ["NEW-1"], ref_error="calls made from inside its code are not analysed")
+    sd.asset("both", "PA", ["NEW-1", "REL-1"], status="error", ref_error="x")  # new side, counted once
+    sd.asset("kept", "PB", ["REL-1", "REL-2"], status="error")  # unreadable node.ndf keeps references_error None
+    sd.asset("part", "PB", ["REL-1"], status="partial")
+    sd.asset("gone", "PB", ["REL-1"], removed=True, status="error")
+    sd.asset("bystander", "PB", status="error")  # no ticket: not an entity of the new ticket or the pool
+    sd.done()
+    sd2 = Seed(client, other)
+    sd2.asset("foreign", "PB", ["REL-1"], status="error")
+    sd2.done()
+    _pool(client, iid, ["REL-1", "REL-2"])
+    assert _check(client, iid, "NEW-1")["warnings"] == [
+        "not fully analysed, so calls may be missing: 2 entities of the new ticket, 2 of the pool"]
+
+
+def test_warns_about_unresolved_references_to_the_new_ticket(client):
+    iid, other = _instance(client), _instance(client, "B")
+    sd = Seed(client, iid)
+    sd.asset("target", "NA", ["NEW-1"])
+    sd.asset("target2", "NA", ["NEW-1"])
+    sd.asset("caller", "PA", ["REL-1"])
+    sd.asset("plain", "ZZ")
+    sd.asset("gone", "PA", removed=True)
+    sd.dep("caller", None, ref="x:target", pkg="OldPackage")
+    sd.dep("plain", None, ref="x:target", evidence={"ambiguous_candidates": ["a", "b"]})
+    sd.dep("gone", None, ref="x:target")
+    sd.dep("target2", None, ref="x:target")  # already counted as the new ticket's own unresolved reference
+    sd.dep("caller", None)  # points elsewhere
+    sd.done()
+    sd2 = Seed(client, other)
+    sd2.asset("foreign", "PA")
+    sd2.dep("foreign", None, ref="x:target")
+    sd2.done()
+    _pool(client, iid, ["REL-1"])
+    body = _check(client, iid, "NEW-1")
+    assert body["summary"]["total"] == 0
+    assert body["warnings"] == [
+        "1 unresolved references of the new ticket were not checked",
+        "2 unresolved or ambiguous references to the new ticket's entities were not checked"]
