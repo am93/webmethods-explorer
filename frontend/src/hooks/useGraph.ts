@@ -8,6 +8,8 @@ import { scanStore, useScanTick } from "../stores/scanStore";
 import { mockGraph } from "../components/DependencyGraph/mock";
 import { withStructuralEdges } from "../components/DependencyGraph/structure";
 import { layoutGraph, type LayoutDirection, type Size } from "../components/DependencyGraph/layout";
+import { simpleGraphLayout } from "../components/DependencyGraph/simpleLayout";
+import { ELK_MAX_EDGES, ELK_MAX_NODES } from "../components/Changes/ChangesGraph/layout";
 
 export interface UseGraphOptions {
   instanceId?: string;
@@ -39,6 +41,8 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
   const [layoutDir, setLayoutDir] = useState<LayoutDirection>("RIGHT");
   const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>({});
   const [layoutTick, setLayoutTick] = useState(0);
+  // Set while the graph is shown in the simple grid: too large for ELK, or ELK failed.
+  const [fallback, setFallback] = useState<"big" | "failed" | null>(null);
   // Sizes the user set (drag handles or "Resize to text"); the layout leaves room for them.
   const sizesRef = useRef<Record<string, Size>>({});
   const [resetTick, setResetTick] = useState(0);
@@ -117,9 +121,16 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
   const idSig = useMemo(() => nodes.map((n) => n.id).sort().join(",") + "#" + edges.map((e) => e.id).sort().join(","), [nodes, edges]);
   useEffect(() => {
     let alive = true;
-    layoutGraph(nodes, edges, layoutDir, sizesRef.current).then((p) => { if (alive) setPositions(p); }).catch((e: unknown) => {
-      if (alive) setError(e instanceof Error ? e.message : String(e));
-    });
+    const simple = (why: "big" | "failed") => {
+      setPositions(simpleGraphLayout(nodes, sizesRef.current));
+      setFallback(why);
+    };
+    // ELK runs on the main thread, so a large graph must not reach it.
+    if (nodes.length > ELK_MAX_NODES || edges.length > ELK_MAX_EDGES) simple("big");
+    else layoutGraph(nodes, edges, layoutDir, sizesRef.current).then(
+      (p) => { if (alive) { setPositions(p); setFallback(null); } },
+      () => { if (alive) simple("failed"); },
+    );
     return () => { alive = false; };
   }, [idSig, layoutDir, layoutTick]);
 
@@ -209,7 +220,7 @@ export function useGraph({ instanceId, selection, mock, extraReferences }: UseGr
   return {
     sizesRef,
     references, referenceAssets, expandRelated, collapseRelated, toggleRelated,
-    state, nodes, edges, positions, loading, error, ready, layoutDir, keepViewRef,
+    state, nodes, edges, positions, fallback, loading, error, ready, layoutDir, keepViewRef,
     truncated: state.truncated,
     setLayoutDir: (dir: LayoutDirection) => { keepViewRef.current = false; setLayoutDir(dir); },
     relayout: () => { keepViewRef.current = false; setLayoutTick((t) => t + 1); },

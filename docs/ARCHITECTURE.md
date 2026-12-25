@@ -83,7 +83,7 @@ Graph building = backend BFS with depth/limit caps, package aggregation done in 
 `Layout/` (resizable 3-pane shell, toolbar, about dialog) · `PackageTree/`
 (virtualized lazy tree, grouping by type, multi-select, context menu) ·
 `Search/` (debounced FTS, filters) · `DependencyGraph/` (React Flow canvas,
-custom nodes per type, package-group node, ELK layout worker, filter bar,
+custom nodes per type, package-group node, ELK layout on the main thread (grid fallback above 150 nodes or edges, or if it fails), filter bar,
 legend, coverage indicator) · `EntityDetails/` · `api/` (typed client, TanStack
 Query) · state: a small Zustand store for selection + graph (nodes/edges
 keyed by id → no duplicates). Graph data is fetched per expansion, never in bulk.

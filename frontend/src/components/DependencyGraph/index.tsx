@@ -205,6 +205,13 @@ function Inner({ selection, onSelectNode, instanceId, mock, extraReferences }: D
           <div className="pointer-events-none absolute bottom-2 left-12 z-10 flex gap-2 text-[11px]">
             {g.loading && <span className="rounded bg-panel px-2 py-0.5 text-muted">Loading...</span>}
             {g.error && <span role="alert" className="rounded bg-panel px-2 py-0.5 text-red-300">{g.error}</span>}
+            {g.fallback && (
+              <span role="status" className="rounded bg-panel px-2 py-0.5 text-amber-300">
+                {g.fallback === "failed"
+                  ? "Graph layout failed - showing a simple layout"
+                  : "Large graph: shown in a simple grid (the full layout would be too slow). Narrow filters or depth to get it."}
+              </span>
+            )}
             {g.truncated && <span className="rounded bg-panel px-2 py-0.5 text-amber-300">Truncated at node limit; narrow filters or depth.</span>}
             {!g.loading && !g.error && g.nodes.length === 0 && <span className="rounded bg-panel px-2 py-0.5 text-muted">No dependencies found.</span>}
           </div>
