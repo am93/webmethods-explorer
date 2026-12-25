@@ -65,7 +65,7 @@ def create_pre_migration_backup(paths: AppPaths, revision: str) -> None:
     _sqlite_copy(paths.database_file, paths.backups / f"pre-migration-{revision}-{stamp}.db")
     # A migration that keeps failing adds a copy of a half-migrated database at every start: the first copy of
     # this revision is the clean one and is never pruned.
-    first, *later = sorted(paths.backups.glob(f"pre-migration-{revision}-*.db"))
+    first = min(paths.backups.glob(f"pre-migration-{revision}-*.db"))
     others = sorted((p for p in paths.backups.glob("pre-migration-*.db") if p != first),
                     key=lambda p: p.stat().st_mtime_ns)
     for p in others[:-PRE_MIGRATION_KEEP]:
