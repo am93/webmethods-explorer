@@ -445,7 +445,8 @@ def build_package_graph(session: Session, req: GraphRequest) -> GraphResponse:
         frontier = nxt
 
     expanded_pkgs = expand & visited
-    covered = _expand_related(session, req, acc, visited, tickets) if req.expand_related else set()
+    drawn: set[tuple[int, str, str]] = set()  # (dependency id, source node, target node)
+    covered = _expand_related(session, req, acc, visited, tickets, drawn) if req.expand_related else set()
     # Aggregated package edges (skip those touching expanded packages and self loops).
     for src, tgt, ref, rel, conf, method, status, cnt, err in edge_rows.values():
         if src in expanded_pkgs or tgt in expanded_pkgs or src == tgt or (src, tgt) in covered:
@@ -462,7 +463,7 @@ def build_package_graph(session: Session, req: GraphRequest) -> GraphResponse:
         acc.add_edge(f"pkg:{src}", tnode, rel, conf, status, [method], cnt, bool(err))
 
     if expanded_pkgs:
-        _expand(session, req, acc, visited, expanded_pkgs, tickets)
+        _expand(session, req, acc, visited, expanded_pkgs, tickets, drawn)
 
     cov = coverage_by_package(session, req.instance_id, list(visited))
     for node in acc.nodes.values():
@@ -475,7 +476,8 @@ RELATED_CAP = 25  # counterpart entities listed per entity (hover info)
 
 
 def _expand_related(
-    session: Session, req: GraphRequest, acc: _Acc, visited: set[str], tickets: _TicketScope
+    session: Session, req: GraphRequest, acc: _Acc, visited: set[str], tickets: _TicketScope,
+    drawn: set[tuple[int, str, str]],
 ) -> set[tuple[str, str]]:
     """Add only the entities of a package that are related to a reference (anchor) package.
 
@@ -540,19 +542,21 @@ def _expand_related(
             if nid:
                 acc.add_edge(f"pkg:{pair[0]}", nid, d.relationship_type, d.confidence, d.resolution_status,
                              [d.discovery_method], 1, d.resolution_status == "error")
+                drawn.add((d.id, f"pkg:{pair[0]}", nid))
                 shown.add(pair)
         if pair in in_pairs:  # the source is the entity of interest, it consumes the anchor
             nid = show(src, tgt, "uses", d.relationship_type)
             if nid:
                 acc.add_edge(nid, f"pkg:{pair[1]}", d.relationship_type, d.confidence, d.resolution_status,
                              [d.discovery_method], 1, d.resolution_status == "error")
+                drawn.add((d.id, nid, f"pkg:{pair[1]}"))
                 shown.add(pair)
     return shown
 
 
 def _expand(
     session: Session, req: GraphRequest, acc: _Acc, visited: set[str], expanded: set[str],
-    tickets: _TicketScope,
+    tickets: _TicketScope, drawn: set[tuple[int, str, str]],
 ) -> None:
     f = req.filters
     stmt = select(Dependency).where(
@@ -603,7 +607,7 @@ def _expand(
             t: str | None = n.id
         else:
             t = endpoint(d.target_asset_id, d.target_package or "")
-        if t is None:
+        if t is None or (d.id, s, t) in drawn:
             continue
         acc.add_edge(
             s, t, d.relationship_type, d.confidence, d.resolution_status,

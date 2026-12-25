@@ -379,3 +379,17 @@ def test_edge_counts_not_doubled_at_depth_with_both(w, monkeypatch, level, chunk
     # nothing in the fixture has two rows between the same pair, except A->B at package level
     a_to_b = "pkg:A->pkg:B:references" if level == "package" else None
     assert all(n == (2 if k == a_to_b else 1) for k, n in deep.items()), deep
+
+
+@pytest.mark.parametrize("direction", ["outgoing", "incoming"])
+@pytest.mark.parametrize("expanded", [["Dep"], ["Ref", "Dep"]])
+def test_expand_and_expand_related_do_not_count_an_edge_twice(w, direction, expanded):
+    _related_world(w)
+    base = dict(level="package", seeds=["Ref"], direction="both", expand_packages=expanded)
+
+    def counts(**kw):
+        return {e.id: e.count for e in build_graph(w.s, req(**base, **kw)).edges}
+
+    plain = counts()
+    both = counts(expand_related=[{"anchor": "Ref", "package": "Dep", "direction": direction}])
+    assert {k: both.get(k) for k in plain} == plain  # nothing doubled, nothing dropped
