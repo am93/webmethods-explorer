@@ -164,6 +164,15 @@ describe("node limit", () => {
     expect(graphReducer(s, { type: "replace", response: res(["a1"]) }).truncated).toBe(false);
   });
 
+  it("keeps the warning on a merge after a collapse took the graph under the limit", () => {
+    const full = graphReducer(initialGraphState, { type: "replace", response: res(many) });
+    const cut = graphReducer(full, { type: "merge", response: res(["x", "y"]) });
+    const collapsed = graphReducer(cut, { type: "collapsePackage", name: "P" });
+    const s = graphReducer(collapsed, { type: "merge", response: res(["a1"]) });
+    expect(Object.keys(s.nodes).length).toBeLessThan(MAX_NODES);
+    expect(s.truncated).toBe(true);
+  });
+
   it("applies to a replace too, counting unique ids", () => {
     const s = graphReducer(initialGraphState, { type: "replace", response: res([...many, ...many, "x", "y"]) });
     expect(Object.keys(s.nodes)).toHaveLength(MAX_NODES);
